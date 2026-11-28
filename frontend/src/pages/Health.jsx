@@ -45,7 +45,6 @@ export default function Health() {
           <button className="btn primary" onClick={() => setEntry(true)}>Wert eintragen</button>
         </div>
       </div>
-      {cat === "body" && <Segments />}
       <div className="tabs" role="tablist">
         {[...CATEGORY_ORDER, "blood"].map((c) => (
           <button key={c} role="tab" aria-selected={c === cat} className={`tab cat-${c}${c === cat ? " on" : ""}`} onClick={() => setParams({ c })}>
@@ -63,6 +62,7 @@ export default function Health() {
           <button className="btn primary" onClick={() => setEntry(true)}>Wert eintragen</button>
         </EmptyState>
       )}
+      {cat === "body" && <div className="body-segments"><Segments /></div>}
       {cat !== "blood" && missing.length > 0 && keys.length > 0 && (
         <p className="muted small" style={{ marginTop: "1.5rem" }}>
           Ohne Daten: {missing.map((m, i) => <span key={m.key}>{i ? ", " : ""}<Link className="link quiet" to={`/metric/${m.key}`}>{m.label}</Link></span>)}

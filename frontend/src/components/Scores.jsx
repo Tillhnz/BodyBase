@@ -122,7 +122,7 @@ export default function ScoreCards({ scores, sleep, goals = [] }) {
 
   return (
     <>
-      <div className="score-row">
+      <div className={`score-row${open ? " open" : ""}`}>
         <Card cat="recovery" title="Bereitschaft" metric="bb_readiness" value={rd?.value} level={rd && rLevel + dayLabel(rd.day, today)}
           text={rText} history={scores.history} hk="readiness" today={today} open={open} onToggle={toggle}
           stamp={rd ? `${calc} · Werte von ${rd.day === today ? "heute" : "gestern"}` : calc}>
