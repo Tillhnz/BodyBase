@@ -57,12 +57,62 @@ def message(items: list[dict]) -> tuple[str, str]:
     return title, "\n".join(lines) + ("\n…" if n > 8 else "")
 
 
-def send(topic: str, title: str, body: str) -> None:
-    url = settings.public_url.rstrip("/") + "/habits"
+def send(topic: str, title: str, body: str, path: str = "/habits") -> None:
+    url = settings.public_url.rstrip("/") + path
     payload = {"topic": topic, "title": title, "message": body, "priority": 3, "tags": ["white_check_mark"], "click": url,
-               "actions": [{"action": "view", "label": "Gewohnheiten öffnen", "url": url, "clear": True}]}
+               "actions": [{"action": "view", "label": "Supplements öffnen" if "supplements" in path else "Gewohnheiten öffnen", "url": url, "clear": True}]}
     r = httpx.post(settings.ntfy_url.rstrip("/"), json=payload, timeout=15)
     r.raise_for_status()
+
+
+# ---------- Supplements: Erinnerung zur jeweiligen Einnahmezeit ----------
+
+SLOTS = {"morning": ("08:00", "morgens"), "noon": ("12:30", "mittags"), "evening": ("21:00", "abends")}
+
+
+def supp_config(user: User) -> dict:
+    c = dict((user.prefs or {}).get("supp_reminder") or {})
+    return {"enabled": bool(c.get("enabled")), **{k: c.get(k) or v[0] for k, v in SLOTS.items()}, "sent": c.get("sent") or {}}
+
+
+def run_supplements(now: datetime | None = None, sender=send) -> int:
+    """Zur Morgen-, Mittags- und Abendzeit an Supplements erinnern, die heute empfohlen und noch nicht abgehakt sind."""
+    from . import supplements as SP
+    now = now or datetime.now(tz())
+    hhmm, day = now.strftime("%H:%M"), now.date().isoformat()
+    sent = 0
+    with SessionLocal() as db:
+        for user in db.scalars(select(User)):
+            c = supp_config(user)
+            if not c["enabled"]:
+                continue
+            done = set((c["sent"] or {}).get(day, []))
+            due = [k for k in SLOTS if hhmm >= c[k] and k not in done]
+            if not due:
+                continue
+            topic = topic_for(user)
+            if not topic:
+                continue
+            adv = SP.today_advice(db, user)
+            slot = due[-1]  # verpasste frühere Zeiten werden mit abgedeckt
+            items = [it for it in adv["items"] if not it["taken"] and it["advice"]["level"] == "take"
+                     and ({"any": "noon"}.get(it["time"], it["time"]) in due)]
+            if items:
+                title = f"{len(items)} Supplement{'e' if len(items) > 1 else ''} {SLOTS[slot][1]}"
+                body = "\n".join(f"• {it['label']} {it['dose']:g} {it['unit']} – {it['advice']['title']}" for it in items)
+                try:
+                    sender(topic, title, body, "/habits?ansicht=supplements")
+                    sent += 1
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Supplement-Erinnerung an %s fehlgeschlagen: %s", user.id, e)
+                    continue
+            prefs = dict(user.prefs or {})
+            sr = dict(prefs.get("supp_reminder") or {})
+            sr["sent"] = {day: sorted(done | set(due))}  # nur heute merken
+            prefs["supp_reminder"] = sr
+            user.prefs = prefs
+            db.commit()
+    return sent
 
 
 def run_once(now: datetime | None = None, sender=send) -> int:
@@ -79,6 +129,9 @@ def run_once(now: datetime | None = None, sender=send) -> int:
             if not topic:
                 continue
             items = open_habits(db, user, now.date())
+            if supp_config(user)["enabled"]:  # Supplements haben dann eigene Erinnerungen
+                sup_ids = {h.id for h in db.scalars(select(Habit).where(Habit.user_id == user.id, Habit.supplement.isnot(None)))}
+                items = [i for i in items if i["id"] not in sup_ids]
             prefs = dict(user.prefs or {})
             hr = dict(prefs.get("habit_reminder") or {})
             hr["last_sent"] = now.date().isoformat()  # auch ohne offene Gewohnheiten: heute erledigt
@@ -100,6 +153,7 @@ def start_background() -> None:
         while True:
             try:
                 run_once()
+                run_supplements()
             except Exception:
                 log.exception("Erinnerungen fehlgeschlagen")
             _time.sleep(60)

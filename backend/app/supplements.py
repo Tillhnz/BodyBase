@@ -337,3 +337,150 @@ def comparisons_for(data) -> list[tuple]:
                 for m in (s.outcomes or ["hrv", "resting_hr", "bb_sleep"])]
         out.append((f"{s.label} – mit und ohne Einnahme", "eingenommen", on, "ausgelassen", off, outs))
     return out
+
+
+# ---------- Check: fehlt etwas, zu viel, unnötig, Wechselwirkungen ----------
+
+# Tageshöchstmengen aus Nahrungsergänzung (EFSA-Obergrenzen bzw. BfR-Empfehlungen für Supplements)
+UPPER = {"vitd": (4000, "IE", "EFSA-Obergrenze 100 µg = 4000 IE"), "zinc": (25, "mg", "EFSA-Obergrenze 25 mg"),
+         "magnesium": (250, "mg", "EFSA: 250 mg aus Präparaten, darüber oft Durchfall"), "iron": (60, "mg", "bei nachgewiesenem Mangel ärztlich mehr möglich"),
+         "vitc": (1000, "mg", "darüber kaum zusätzlicher Nutzen, Nierensteinrisiko"), "omega3": (5000, "mg", "EFSA: bis 5 g gelten als sicher"),
+         "creatine": (10, "g", "3–5 g reichen nach der Ladephase"), "melatonin": (1, "mg", "0,5–1 mg wirken genauso wie höhere Dosen"),
+         "folate": (1000, "µg", "EFSA-Obergrenze 1 mg"), "b12": (None, "µg", "")}
+IE_PER_UG = 40
+
+
+def _dose_in(key: str, dose: float, unit: str) -> float:
+    u = (unit or "").lower().replace(" ", "")
+    if key == "vitd" and u in ("µg", "ug", "mcg"):
+        return dose * IE_PER_UG
+    if key in ("magnesium", "zinc", "iron", "vitc", "omega3") and u == "g":
+        return dose * 1000
+    if key == "creatine" and u == "mg":
+        return dose / 1000
+    if key == "melatonin" and u in ("µg", "ug"):
+        return dose / 1000
+    return dose
+
+
+def check(db: Session, user: User) -> list[dict]:
+    """Rückmeldungen zu den Supplements – verknüpft mit Blutwerten, Jahreszeit/UV, Training und Ernährung."""
+    t = today()
+    habits = db.scalars(select(Habit).where(Habit.user_id == user.id, Habit.archived.isnot(True))).all()
+    mine = {h.supplement["key"]: h for h in habits if (h.supplement or {}).get("key") in BY_KEY}
+    out = []
+
+    def add(kind, key, title, text, advice=None):
+        out.append({"type": kind, "key": key, "label": BY_KEY[key].label if key in BY_KEY else key, "title": title, "text": text, "advice": advice,
+                    "taking": key in mine})
+
+    def lab(k, days=548):
+        s = daily_series(db, user, f"lab_{k}", t - timedelta(days=days), t)
+        return (s[-1]["value"], date.fromisoformat(s[-1]["day"])) if s else None
+
+    winter = t.month in (10, 11, 12, 1, 2, 3)
+    summer = t.month in (5, 6, 7, 8)
+
+    # Einnahme-Treue der letzten 14 Tage
+    for k, h in mine.items():
+        n = db.scalar(select(func.count()).select_from(HabitLog).where(HabitLog.habit_id == h.id, HabitLog.day > t - timedelta(days=14), HabitLog.value > 0)) or 0
+        started = max(h.start, t - timedelta(days=13))
+        possible = (t - started).days + 1
+        expected = possible / 2 if k == "iron" else possible
+        if possible >= 7 and expected and n / expected < 0.5 and k not in ("melatonin", "electrolytes"):
+            add("tip", k, f"{BY_KEY[k].label} oft vergessen", f"In den letzten {possible} Tagen an {n} Tagen genommen – so baut sich kaum ein Speicher auf.",
+                "Erinnerung zur Einnahmezeit einschalten (oben) oder an eine feste Gewohnheit koppeln, z. B. ans Frühstück.")
+
+    # Dosis zu hoch
+    for k, h in mine.items():
+        lim = UPPER.get(k)
+        if not lim or lim[0] is None:
+            continue
+        dose = _dose_in(k, float(h.supplement.get("dose") or BY_KEY[k].dose), h.supplement.get("unit") or BY_KEY[k].unit)
+        if dose > lim[0]:
+            fer = lab("ferritin") if k == "iron" else None
+            if k == "iron" and fer and fer[0] < 30:
+                continue  # bei Mangel ärztlich verordnet höher
+            add("warn", k, f"{BY_KEY[k].label}: Dosis hoch ({dose:g} {lim[1]} am Tag)", f"Über der empfohlenen Höchstmenge ({lim[2]}).",
+                "Dosis senken oder mit Ärztin/Arzt abstimmen.")
+    if "melatonin" in mine:
+        n = db.scalar(select(func.count()).select_from(HabitLog).where(HabitLog.habit_id == mine["melatonin"].id, HabitLog.day > t - timedelta(days=30), HabitLog.value > 0)) or 0
+        if n >= 20:
+            add("tip", "melatonin", "Melatonin fast täglich", f"An {n} der letzten 30 Tage – als Dauerlösung nicht gedacht.",
+                "Lieber an Schlafrhythmus und Licht arbeiten (abends wenig Bildschirm, morgens Tageslicht); bei Schlafproblemen ärztlich abklären.")
+
+    # Blutwert sagt: nicht (mehr) nötig / trotz Einnahme zu niedrig / sollte genommen werden
+    vd = lab("vitd")
+    if "vitd" in mine:
+        if vd and vd[0] >= 60:
+            add("warn", "vitd", f"Vitamin D gut gefüllt ({round(vd[0])} ng/ml)", "Der Speicher ist voll – weitere Einnahme ist nicht nötig.", "Pausieren und in 3–6 Monaten neu messen.")
+        elif summer and not (vd and vd[0] < 30):
+            add("tip", "vitd", "Sommer: Vitamin D oft nicht nötig", "Bei regelmäßig 15–30 min Sonne mittags bildet die Haut genug.", "Die Tagesempfehlung oben sagt, an welchen Tagen die Sonne reicht.")
+        elif vd and vd[0] < 30 and (t - vd[1]).days > 60:
+            add("tip", "vitd", "Wirkt die Dosis?", f"Letzter Wert {round(vd[0])} ng/ml vom {vd[1].strftime('%d.%m.%Y')} – seitdem nimmst du Vitamin D.", "Nach 3 Monaten Einnahme neu messen lassen.")
+        if _dose_in("vitd", float(mine["vitd"].supplement.get("dose") or 0), mine["vitd"].supplement.get("unit") or "IE") > 2000:
+            add("tip", "vitd", "Hohe Vitamin-D-Dosis ohne K2?", "Über 2000 IE am Tag wird oft Vitamin K2 dazu empfohlen, damit Calcium in die Knochen statt in die Gefäße geht.", None)
+    elif (winter and (vd is None or vd[0] < 30)) or (vd and vd[0] < 20):
+        add("warn" if vd and vd[0] < 20 else "tip", "vitd", "Vitamin D fehlt" if vd else "Vitamin D im Winter",
+            (f"Dein Wert liegt bei {round(vd[0])} ng/ml." if vd else "Von Oktober bis März bildet die Haut in Deutschland kaum Vitamin D und dein Wert ist nicht bekannt.")
+            + " Du nimmst bislang keins.", "1000–2000 IE täglich zu einer Mahlzeit; idealerweise vorher und nach 3 Monaten messen.")
+
+    fer = lab("ferritin")
+    crp = lab("crp", 60)
+    if "iron" in mine:
+        if fer is None:
+            add("warn", "iron", "Eisen ohne Ferritin-Wert", "Eisen sollte man nur bei nachgewiesenem Mangel nehmen – zu viel lagert sich in Organen ab.", "Ferritin (und CRP) messen lassen; den Befund unter Blutwerte hochladen.")
+        elif fer[0] > 100:
+            add("warn", "iron", f"Eisen nicht nötig (Ferritin {round(fer[0])})", "Die Speicher sind gut gefüllt.", "Absetzen.")
+        if "magnesium" in mine and mine["magnesium"].supplement.get("time") == mine["iron"].supplement.get("time"):
+            add("tip", "iron", "Eisen und Magnesium zur gleichen Zeit", "Magnesium (und Zink, Calcium) hemmt die Eisenaufnahme.", "Mindestens 2 Stunden Abstand – z. B. Eisen morgens, Magnesium abends.")
+        if "zinc" in mine and mine["zinc"].supplement.get("time") == mine["iron"].supplement.get("time"):
+            add("tip", "iron", "Eisen und Zink zur gleichen Zeit", "Beide konkurrieren um die Aufnahme.", "Zeitlich trennen.")
+        if "vitc" not in mine:
+            add("tip", "iron", "Eisen ohne Vitamin C", "Vitamin C (oder ein Glas O-Saft) verdoppelt etwa die Eisenaufnahme.", None)
+    elif fer and fer[0] < 30 and not (crp and crp[0] > 5):
+        add("warn", "iron", f"Eisenspeicher leer (Ferritin {round(fer[0])})", "Du nimmst bislang kein Eisen.", "Mit Ärztin/Arzt besprechen; oft 50–100 mg jeden zweiten Tag morgens mit Vitamin C, Kontrolle nach 8–12 Wochen.")
+
+    b12 = lab("b12")
+    if "b12" in mine and b12 and b12[0] > 900:
+        add("tip", "b12", f"B12 hoch ({round(b12[0])} pg/ml)", "Mehr bringt nichts.", "Dosis senken oder pausieren.")
+    elif "b12" not in mine and b12 and b12[0] < 300:
+        add("warn" if b12[0] < 200 else "tip", "b12", f"B12 niedrig ({round(b12[0])} pg/ml)", "Du nimmst bislang keins.", "500–1000 µg täglich; bei pflanzlicher Ernährung dauerhaft.")
+    mg = lab("magnesium")
+    if "magnesium" not in mine and mg and mg[0] < 0.8:
+        add("tip", "magnesium", f"Magnesium knapp ({mg[0]:.2f} mmol/l)", "Du nimmst bislang keins – bei viel Training und Schwitzen häufig.", "200–300 mg abends.")
+    elif "magnesium" in mine and mg and mg[0] > 1.05:
+        add("tip", "magnesium", "Magnesium hoch", f"Wert {mg[0]:.2f} mmol/l über dem Normbereich.", "Pausieren.")
+    fol = lab("folate")
+    if "folate" not in mine and fol and fol[0] < 4:
+        add("tip", "folate", "Folsäure niedrig", "Du nimmst bislang keine.", "Mehr Blattgemüse und Hülsenfrüchte, sonst 400 µg täglich – B12 mitprüfen.")
+    if "creatine" in mine:
+        cr = lab("creatinine")
+        if cr:
+            add("good", "creatine", "Kreatin und Kreatinin", f"Dein Kreatininwert ({cr[0]:.2f} mg/dl) ist durch Kreatin leicht erhöht – das ist erwartbar, keine Nierenschwäche.",
+                "Sag es bei der nächsten Blutabnahme dazu; Cystatin C wäre muskelunabhängig.")
+
+    # Training und Ernährung
+    from .models import Activity
+    longs = db.scalar(select(func.count()).select_from(Activity).where(Activity.user_id == user.id, Activity.day > t - timedelta(days=28),
+                                                                        Activity.duration_s >= 5400)) or 0
+    if "electrolytes" not in mine and longs >= 4:
+        add("tip", "electrolytes", "Elektrolyte bei langen Einheiten", f"{longs} Einheiten über 90 Minuten in 4 Wochen.", "Bei langen oder heißen Einheiten Elektrolyte trinken (Natrium!), nicht nur Wasser.")
+    elif "electrolytes" in mine and longs == 0:
+        add("tip", "electrolytes", "Elektrolyte gerade nicht nötig", "Keine Einheit über 90 Minuten in den letzten 4 Wochen.", "Nur an langen oder heißen Tagen nehmen.")
+    prot = daily_series(db, user, "protein", t - timedelta(days=14), t)
+    wt = daily_series(db, user, "weight", t - timedelta(days=60), t)
+    if len(prot) >= 5 and wt:
+        gpk = sum(p["value"] for p in prot) / len(prot) / wt[-1]["value"]
+        if gpk < 1.4 and "protein" not in mine:
+            add("tip", "protein", f"Wenig Eiweiß ({gpk:.1f} g/kg)".replace(".", ","), "Für Training und Muskelerhalt sind 1,6–2,2 g/kg sinnvoll.",
+                "Erst über das Essen erhöhen; sonst eine Portion Proteinpulver am Tag.")
+        elif gpk >= 2.2 and "protein" in mine:
+            add("tip", "protein", "Proteinpulver nicht nötig", f"Du kommst mit dem Essen schon auf {gpk:.1f} g/kg.".replace(".", ","), None)
+    if "omega3" not in mine:
+        tg = lab("trig")
+        if tg and tg[0] > 150:
+            add("tip", "omega3", "Omega-3 bei hohen Triglyceriden", f"Triglyceride {round(tg[0])} mg/dl.", "Zweimal pro Woche fetter Fisch oder 1–2 g EPA/DHA täglich senken sie.")
+    order = {"warn": 0, "tip": 1, "good": 2}
+    out.sort(key=lambda x: order[x["type"]])
+    return out

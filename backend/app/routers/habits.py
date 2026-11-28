@@ -114,6 +114,40 @@ def supplements_location_reset(user: User = Depends(current_user), db: Session =
     db.commit()
 
 
+class SuppReminderIn(BaseModel):
+    enabled: bool = False
+    morning: str = Field("08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    noon: str = Field("12:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    evening: str = Field("21:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+@router.get("/supplements/reminder")
+def get_supp_reminder(user: User = Depends(current_user)):
+    from .. import reminders as R
+    c = R.supp_config(user)
+    c.pop("sent", None)
+    return {**c, "topic": bool(R.topic_for(user))}
+
+
+@router.put("/supplements/reminder")
+def put_supp_reminder(data: SuppReminderIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from .. import reminders as R
+    if data.enabled and not R.topic_for(user):
+        raise HTTPException(422, "Bitte zuerst unter Gewohnheiten → Abend-Erinnerung ein ntfy-Thema eintragen.")
+    prefs = dict(user.prefs or {})
+    prefs["supp_reminder"] = {**(prefs.get("supp_reminder") or {}), **data.model_dump()}
+    user.prefs = prefs
+    db.commit()
+    return get_supp_reminder(user)
+
+
+@router.get("/supplements/check")
+def supplements_check(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Was fehlt, was ist zu viel oder unnötig – aus Blutwerten, Jahreszeit, Training und Ernährung."""
+    from .. import supplements as SP
+    return SP.check(db, user)
+
+
 @router.get("/supplements/effects")
 def supplements_effects(user: User = Depends(current_user), db: Session = Depends(get_db)):
     from .. import supplements as SP

@@ -466,25 +466,14 @@ def links(latest: dict, sex: str, body: dict, age: float | None, lab_day: date |
 
 
 def supplement_links(db: Session, user: User, latest: dict) -> list[dict]:
-    """Blutwerte und eingenommene Supplements zusammen betrachten."""
+    """Blutwerte und Supplements zusammen: was fehlt, was ist zu viel oder unnötig (siehe supplements.check)."""
     from . import supplements as SP
-    from .models import Habit
-    mine = {(h.supplement or {}).get("key"): h for h in db.scalars(select(Habit).where(Habit.user_id == user.id, Habit.archived.isnot(True))) if h.supplement}
+    labmap = {s.key: s.lab for s in SP.CATALOG}
     out = []
-    pairs = [("vitd", "vitd", 30, 60), ("b12", "b12", 400, 900), ("iron", "ferritin", 50, 150), ("magnesium", "magnesium", 0.85, 1.05), ("folate", "folate", 4, 20)]
-    for sk, lk, lo, hi in pairs:
-        if lk not in latest:
-            continue
-        v = latest[lk]["value"]
-        name = SP.BY_KEY[sk].label
-        if sk in mine and v > hi:
-            out.append({"type": "tip", "title": f"{name}: Wert hoch trotz/wegen Einnahme", "text": f"Du nimmst {name} und der Wert liegt bei {v:g} – über dem Zielbereich.",
-                        "advice": "Dosis senken oder pausieren und in 2–3 Monaten neu messen.", "markers": [lk]})
-        elif sk in mine and v < lo:
-            out.append({"type": "tip", "title": f"{name}: trotz Einnahme niedrig", "text": f"Der Wert ({v:g}) ist noch unter dem Ziel – Dosis, Regelmäßigkeit oder Aufnahme prüfen ({SP.BY_KEY[sk].how})",
-                        "advice": "Regelmäßig abhaken hilft zu sehen, ob es an der Einnahme liegt.", "markers": [lk]})
-        elif sk in mine:
-            out.append({"type": "good", "title": f"{name} wirkt", "text": f"Mit Einnahme im Zielbereich ({v:g}).", "advice": None, "markers": [lk]})
+    for x in SP.check(db, user):
+        lk = labmap.get(x["key"])
+        if lk and lk in latest:
+            out.append({"type": x["type"], "title": f"💊 {x['title']}", "text": x["text"], "advice": x["advice"], "markers": [lk]})
     return out
 
 

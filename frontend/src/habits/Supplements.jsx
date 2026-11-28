@@ -128,6 +128,62 @@ function SuppForm({ catalog, initial, onClose, onSaved }) {
   );
 }
 
+function Check({ version, onAdd }) {
+  const [items, setItems] = useState(null);
+  useEffect(() => { api.get("/supplements/check").then(setItems).catch(() => setItems([])); }, [version]);
+  if (!items?.length) return null;
+  return (
+    <section className="panel">
+      <div className="panel-head"><h2>Check</h2><span className="tiny muted">aus Blutwerten, Jahreszeit, Training und Ernährung</span></div>
+      <ul className="coach-list">
+        {items.map((x, i) => (
+          <li key={i} className={`coach-item ${x.type}`}>
+            <span className="coach-icon" aria-hidden="true">{{ warn: "!", tip: "→", good: "✓" }[x.type]}</span>
+            <div>
+              <strong>{x.title}</strong>
+              <p>{x.text}</p>
+              {x.advice && <p className="coach-advice"><b>Empfehlung:</b> {x.advice}</p>}
+              {!x.taking && x.type !== "good" && <button className="btn small" style={{ marginTop: "0.35rem" }} onClick={() => onAdd(x.key)}>{x.label} tracken</button>}
+            </div>
+          </li>
+        ))}
+      </ul>
+      <p className="tiny muted" style={{ margin: "0.5rem 0 0" }}>Orientierung nach Blutwerten und üblichen Empfehlungen (EFSA, DGE) – keine ärztliche Beratung.</p>
+    </section>
+  );
+}
+
+function SuppReminder() {
+  const [c, setC] = useState(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => { api.get("/supplements/reminder").then(setC).catch(() => {}); }, []);
+  if (!c) return null;
+  async function save(next) {
+    try { setC(await api.put("/supplements/reminder", next)); toast(next.enabled ? "Erinnerungen aktiv" : "Erinnerungen aus"); } catch (e) { toast(e.message, "error"); }
+  }
+  return (
+    <section className="panel reminder-panel">
+      <button type="button" className="reminder-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span>🔔 Einnahme-Erinnerung</span>
+        <span className="muted small">{c.enabled ? `morgens ${c.morning}, mittags ${c.noon}, abends ${c.evening}` : "aus"} {open ? "▴" : "▾"}</span>
+      </button>
+      {open && (
+        <form className="reminder-form" onSubmit={(e) => { e.preventDefault(); save(c); }}>
+          <label className="check"><input type="checkbox" checked={c.enabled} onChange={(e) => setC({ ...c, enabled: e.target.checked })} />Zur Einnahmezeit erinnern, wenn ein Supplement heute empfohlen und noch nicht abgehakt ist</label>
+          <div className="grid-3" style={{ margin: 0 }}>
+            <label>Morgens<input type="time" value={c.morning} onChange={(e) => setC({ ...c, morning: e.target.value })} /></label>
+            <label>Mittags<input type="time" value={c.noon} onChange={(e) => setC({ ...c, noon: e.target.value })} /></label>
+            <label>Abends<input type="time" value={c.evening} onChange={(e) => setC({ ...c, evening: e.target.value })} /></label>
+          </div>
+          {!c.topic && <p className="tiny bad-text" style={{ margin: 0 }}>Erst unter Gewohnheiten → Abend-Erinnerung ein ntfy-Thema eintragen.</p>}
+          <p className="tiny muted" style={{ margin: 0 }}>Push über ntfy (gleiches Thema wie die Gewohnheiten). Supplements, die heute nicht nötig sind (z. B. Vitamin D bei viel Sonne, Eisen am Pausentag), lösen keine Erinnerung aus. Supplements tauchen dann nicht mehr in der Abend-Erinnerung der Gewohnheiten auf.</p>
+          <div className="actions"><button className="btn primary">Speichern</button></div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function Effects() {
   const [eff, setEff] = useState(null);
   useEffect(() => { api.get("/supplements/effects").then(setEff).catch(() => setEff([])); }, []);
@@ -166,10 +222,13 @@ export default function Supplements() {
   const [coords, setCoords] = useState(null);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(null);
+  const [version, setVersion] = useState(0);
   async function load(c = coords) {
     const q = c ? `?lat=${c.lat}&lon=${c.lon}` : "";
     setData(await api.get(`/supplements/today${q}`));
+    setVersion((v) => v + 1);
   }
+  const addKey = (k) => { const x = data.catalog.find((y) => y.key === k); if (x) setForm({ key: k, dose: x.dose, unit: x.unit, time: x.time }); };
   useEffect(() => { load().catch((e) => toast(e.message, "error")); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   function locate() {
     if (!navigator.geolocation) return toast("Standort wird von diesem Browser nicht unterstützt.", "error");
@@ -197,12 +256,14 @@ export default function Supplements() {
   return (
     <div className="supps">
       <Weather data={data} onLocate={locate} onSave={saveLoc} onReset={resetLoc} busy={busy} device={!!coords} />
+      <SuppReminder />
       {!data.items.length ? (
         <EmptyState title="Noch keine Supplements" text="Lege an, was du nimmst – z. B. Vitamin D. BodyBase sagt dir jeden Tag, ob und wann du es nehmen solltest, und wertet die Wirkung aus.">
           <button className="btn primary" onClick={() => setForm({ key: "vitd", dose: 1000, unit: "IE", time: "noon" })}>Vitamin D anlegen</button>
         </EmptyState>
       ) : data.items.map((it) => <SuppCard key={it.habit_id} it={it} onToggle={() => toggle(it)} onEdit={() => setForm(it)} onReload={() => load()} />)}
       <button className="btn primary" style={{ alignSelf: "flex-start" }} onClick={() => setForm({})}>+ Supplement hinzufügen</button>
+      <Check version={version} onAdd={addKey} />
       <Effects />
       {form && <SuppForm catalog={data.catalog} initial={form} onClose={() => setForm(null)} onSaved={() => { setForm(null); load(); }} />}
     </div>
