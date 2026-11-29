@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, Request, status
+import time
+
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -36,6 +38,15 @@ def create_token(user: User) -> str:
     return jwt.encode(claims, settings.secret_key, algorithm="HS256")
 
 
+def set_session_cookie(response: Response, request: Request, token: str) -> None:
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    samesite = settings.cookie_samesite.lower() if settings.cookie_samesite.lower() in ("strict", "lax", "none") else "strict"
+    if samesite == "none" and not secure:
+        samesite = "lax"
+    response.set_cookie(SESSION_COOKIE, token, max_age=settings.token_expire_days * 86400, httponly=True, samesite=samesite,
+                        secure=secure or samesite == "none", path="/api")
+
+
 def sign_state(data: dict, minutes: int = 15) -> str:
     """Kurzlebiger, signierter Zustand (z. B. für den OAuth-Rücksprung)."""
     exp = datetime.now(timezone.utc) + timedelta(minutes=minutes)
@@ -52,6 +63,7 @@ def read_state(token: str) -> dict | None:
 
 def current_user(
     request: Request,
+    response: Response,
     creds: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ) -> User:
@@ -77,6 +89,10 @@ def current_user(
     if user is None or payload.get("tv", 0) != (user.token_version or 0) or user.active is False:
         raise unauthorized
     request.state.actor = user.email
+    # Gleitende Anmeldung: Wer BodyBase benutzt (auch eingebettet, z. B. in Home Assistant), bleibt angemeldet.
+    # Ist das Sitzungs-Cookie älter als einen Tag, wird es erneuert – neu anmelden erst nach token_expire_days ohne Nutzung.
+    if creds is None and payload.get("exp", 0) - time.time() < (settings.token_expire_days - 1) * 86400:
+        set_session_cookie(response, request, create_token(user))
     return user
 
 

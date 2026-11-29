@@ -10,7 +10,7 @@ from .. import audit, ratelimit
 from ..config import settings
 from ..database import get_db
 from ..models import Invite, User
-from ..security import SESSION_COOKIE, create_token, current_user, hash_password, verify_password
+from ..security import SESSION_COOKIE, create_token, current_user, hash_password, set_session_cookie, verify_password
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -51,12 +51,7 @@ def user_out(u: User) -> dict:
 
 def token_out(user: User, response: Response, request: Request) -> dict:
     token = create_token(user)
-    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
-    samesite = settings.cookie_samesite.lower() if settings.cookie_samesite.lower() in ("strict", "lax", "none") else "strict"
-    if samesite == "none" and not secure:
-        samesite = "lax"
-    response.set_cookie(SESSION_COOKIE, token, max_age=settings.token_expire_days * 86400, httponly=True, samesite=samesite,
-                        secure=secure or samesite == "none", path="/api")
+    set_session_cookie(response, request, token)
     return {"access_token": token, "token_type": "bearer"}
 
 
