@@ -14,6 +14,7 @@ export function steps(target) {
 /** Eine Gewohnheit mit Fortschritt und schnellen Knöpfen zum Eintragen. */
 export function HabitRow({ h, onChange }) {
   const [busy, setBusy] = useState(false);
+  const [edit, setEdit] = useState(null); // Eingabe für „bisher geschafft“
   const t = h.today;
   async function log(body) {
     setBusy(true);
@@ -38,8 +39,19 @@ export function HabitRow({ h, onChange }) {
         {h.kind === "count" ? (
           <>
             <div className="habit-bar"><i style={{ width: `${pct}%` }} /></div>
-            <div className="tiny muted">{fmtNum(t.value || 0)} / {fmtNum(t.target)} {h.unit || ""}{!t.due ? " · heute frei" : ""}
-              {h.increment ? ` · ab Montag ${fmtNum(h.next_week_target)}` : ""}</div>
+            {edit != null ? (
+              <form className="habit-edit" onSubmit={(e) => { e.preventDefault(); const v = Number(String(edit).replace(",", ".")); if (!Number.isNaN(v)) log({ value: Math.max(0, v) }); setEdit(null); }}>
+                <input type="number" inputMode="decimal" min="0" step="any" value={edit} autoFocus aria-label={`${h.name}: bisher geschafft`}
+                  onChange={(e) => setEdit(e.target.value)} onBlur={(e) => { if (!e.relatedTarget?.closest?.(".habit-edit")) setEdit(null); }} />
+                <span className="tiny muted">/ {fmtNum(t.target)} {h.unit || ""}</span>
+                <button className="btn small primary" disabled={busy}>OK</button>
+              </form>
+            ) : (
+              <button type="button" className="habit-count tiny muted" onClick={() => setEdit(t.value ? String(t.value) : "")} title="Antippen, um den Stand einzutragen">
+                {fmtNum(t.value || 0)} / {fmtNum(t.target)} {h.unit || ""} <span className="habit-pen" aria-hidden="true">✎</span>{!t.due ? " · heute frei" : ""}
+                {h.increment ? ` · ab Montag ${fmtNum(h.next_week_target)}` : ""}
+              </button>
+            )}
           </>
         ) : <div className="tiny muted">{t.done ? "erledigt" : t.due ? "heute offen" : "heute frei"}</div>}
       </div>
