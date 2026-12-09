@@ -37,7 +37,7 @@ def test_habit_flow_and_body_map(client, auth):
     assert load["habits"][0]["habit"] == "Liegestütze"
 
     tips = client.get("/api/insights", headers=auth).json()
-    assert any("10 Tage in Folge" in t["title"] for t in tips)
+    assert not any("10 Tage in Folge" in t["title"] for t in tips)  # Offensichtliches steht nicht im Coach
     assert any(t["type"] == "warn" and t.get("group") == "Beine" for t in tips)  # nur Brust trainiert
     leg = next(t for t in tips if t.get("group") == "Beine")
     assert leg["exercises"]

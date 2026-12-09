@@ -149,10 +149,86 @@ def insights(db: Session, user_id: int, today: date) -> list[dict]:
     # Gesamtbild zuerst, dann Warnungen, Tipps, Lob; Trainings-Hinweise mit Kategorie
     for x in out:
         x.setdefault("area", "Kraft" if x.get("exercises") or x.get("group") else "Gewohnheiten" if x.get("habit_id") else "Training")
-    allx = recent[:1] + sorted(recent[1:] + out, key=lambda x: order[x["type"]]) if recent and recent[0].get("area") == "Gesamtbild" else sorted(recent + out, key=lambda x: order[x["type"]])
+    try:
+        from .models import User
+        deep = analytics(db, db.get(User, user_id))
+    except Exception:  # noqa: BLE001
+        deep = []
+    head = [x for x in recent if x.get("area") == "Gesamtbild"]
+    rest = [x for x in recent + out if x.get("area") != "Gesamtbild" and not _obvious(x)]
+    allx = head + sorted(rest + deep, key=lambda x: order[x["type"]])
     if not allx:
-        allx = [{"type": "tip", "area": "Start", "title": "Los geht's", "text": "Sobald Trainings, Schlaf, Aktivitäten oder Gewohnheiten da sind, bekommst du hier Hinweise, was sich verändert hat und was du daraus machen kannst."}]
-    return allx[:12]
+        allx = [{"type": "tip", "area": "Analyse", "title": "Noch nichts Auffälliges",
+                 "text": "Hier stehen nur Dinge, die man nicht auf den ersten Blick sieht: Zusammenhänge zwischen deinen Werten, Wechselwirkungen und Muster. Mit mehr Wochen an Daten wird es mehr."}]
+    return allx[:8]
+
+
+# Was man auf den ersten Blick in der App sieht, gehört nicht in den Coach (Lob, Serien, offene Gewohnheiten,
+# einfache Mehr/Weniger-Vergleiche einzelner Werte).
+OBVIOUS_TITLES = ("Seit ", "Ausgewogen trainiert", "Mehr als in den zwei Wochen davor", "Ruhigere Phase", "Wochen in Folge Krafttraining",
+                  "neue Bestleistung", "neue Bestleistungen", "Tage in Folge", " offen", "Kaum noch ", "Mehr Schritte", "Weniger Schritte",
+                  "Deutlich weniger Training", "Belastung im grünen Bereich", "Schlafbedarf gedeckt", "Mehr Bildschirmzeit", "Weniger Bildschirmzeit",
+                  "Mehr gegessen", "Weniger gegessen", "Muskeln in 90 Tagen", "Bessere Erholung")
+
+
+def _obvious(x: dict) -> bool:
+    t = x.get("title", "")
+    if x.get("habit_id") is not None:
+        return True
+    if x.get("area") == "Aktivität" and x["type"] == "good":
+        return True
+    return any(k in t for k in OBVIOUS_TITLES)
+
+
+_deep_cache: dict = {}
+
+
+def analytics(db: Session, user) -> list[dict]:
+    """Tiefe Auswertungen: belastbare Zusammenhänge und klare Vergleiche aus 120 Tagen (alle 6 Stunden neu berechnet)."""
+    import time as _t
+
+    from . import analysis as A
+    hit = _deep_cache.get(user.id)
+    if hit and _t.time() - hit[0] < 6 * 3600:
+        return hit[1]
+    rep = A.report(db, user, 120)
+    out = []
+    for f in (rep.get("correlations") or {}).get("findings", []):
+        if not f.get("solid") or abs(f.get("r", 0)) < 0.25:
+            continue
+        out.append({"type": "tip", "area": "Zusammenhang", "title": f"{A._label(f['a'])} → {A._label(f['b'])}" + (" (Folgetag)" if f["lag"] else ""),
+                    "text": f["text"], "advice": _advice_for(f), "link": "/analysis?ansicht=statistik"})
+        if len(out) >= 3:
+            break
+    n = 0
+    for c in rep.get("comparisons") or []:
+        rows = [r for r in c["rows"] if r.get("clear")]
+        if not rows:
+            continue
+        r = max(rows, key=lambda r: abs(r["d"]))
+        bad = r.get("good") is False
+        out.append({"type": "warn" if bad and abs(r["d"]) >= 0.6 else "tip", "area": "Muster", "title": c["title"],
+                    "text": f"{r['label']} ({r['when']}): {c['a']} {r['a_text']}, {c['b']} {r['b_text']} – {r['diff_text']}."
+                            + (f" Dazu {len(rows) - 1} weitere deutliche Unterschiede." if len(rows) > 1 else ""),
+                    "link": "/analysis?ansicht=statistik"})
+        n += 1
+        if n >= 2:
+            break
+    _deep_cache[user.id] = (_t.time(), out)
+    return out
+
+
+def _advice_for(f: dict) -> str | None:
+    a, b = f["a"], f["b"]
+    good_b = {"hrv": "up", "bb_readiness": "up", "bb_sleep": "up", "sleep_deep": "up", "resting_hr": "down"}.get(b)
+    if not good_b:
+        return None
+    helps = (f["r"] > 0) == (good_b == "up")
+    lever = {"steps": "Alltagsbewegung", "screen_time": "Bildschirmzeit", "sleep_duration": "Schlafdauer", "bb_load": "Trainingslast",
+             "calories_in": "Essensmenge", "water": "Trinkmenge", "protein": "Eiweiß"}.get(a)
+    if not lever:
+        return None
+    return f"{lever} scheint bei dir {'zu helfen' if helps else 'zu schaden'} – {'mehr davon' if helps else 'weniger davon'} wäre einen Versuch über zwei Wochen wert."
 
 
 def _fmt(v) -> str:

@@ -1613,3 +1613,51 @@ input:focus, select:focus, textarea:focus { box-shadow: 0 0 0 3px color-mix(in s
 .habit-pen { font-size: 0.8em; opacity: 0.7; }
 .habit-edit { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.15rem; }
 .habit-edit input { width: 5rem; padding: 0.25rem 0.45rem; font: inherit; }
+
+/* ===================== Handy: Bedienbarkeit ===================== */
+@media (max-width: 800px) {
+  /* Fingerfreundliche Ziele und kein automatisches Hineinzoomen in Eingabefelder (iOS ab < 16px) */
+  input, select, textarea { font-size: 16px !important; }
+  .btn { min-height: 42px; }
+  .btn.small { min-height: 38px; padding-inline: 0.8rem; }
+  .set-check, .supp-check { min-width: 44px; min-height: 44px; }
+  a.link, .link { padding-block: 0.15rem; }
+  * { -webkit-tap-highlight-color: transparent; }
+  button:active, .btn:active, .chip:active { transform: scale(0.97); }
+
+  /* Kopfzeile der Seiten: Aktionen über volle Breite, Auswahl wischbar */
+  .page-head { flex-direction: column; align-items: stretch; }
+  .page-head .actions { width: 100%; flex-wrap: wrap; }
+  .page-head .actions > .segmented { flex: 1 1 100%; }
+  .page-head .actions > .btn { flex: 1 1 auto; }
+  .segmented { display: flex; overflow-x: auto; scrollbar-width: none; }
+  .segmented::-webkit-scrollbar { display: none; }
+  .segmented button { flex: 1 0 auto; min-height: 38px; }
+
+  /* Dialoge als Blatt von unten, mit Platz für die Daumen */
+  .modal-back { place-items: end stretch; padding: 0; }
+  .modal { max-width: none; border-radius: 22px 22px 0 0; max-height: 88vh; padding: 1.1rem 1rem calc(1.1rem + env(safe-area-inset-bottom)); animation: sheet-up 0.22s ease-out; }
+  .modal .actions { position: sticky; bottom: calc(-1.1rem - env(safe-area-inset-bottom)); padding: 0.7rem 0 0.2rem; background: inherit; flex-wrap: wrap; }
+  .modal .actions .btn { flex: 1 1 auto; }
+
+  /* Tabellen seitlich wischbar statt gequetscht */
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin-inline: -0.9rem; padding-inline: 0.9rem; }
+  .table { min-width: 100%; }
+  .table td, .table th { white-space: nowrap; }
+
+  /* Karten und Listen */
+  .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem; }
+  .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .coach-item strong { font-size: 0.92rem; }
+  .habit-row { gap: 0.6rem; }
+  .habit-actions { flex-wrap: wrap; justify-content: flex-end; gap: 0.35rem; }
+  .explorer-map, .route-map { touch-action: pan-x pan-y; }
+
+  /* Inhalte nicht hinter der schwebenden Leiste verstecken */
+  .main { scroll-padding-bottom: 7rem; }
+}
+@keyframes sheet-up { from { transform: translateY(40px); opacity: 0.6; } to { transform: none; opacity: 1; } }
+@media (max-width: 380px) {
+  .metric-grid { grid-template-columns: minmax(0, 1fr); }
+  .score-row:not(.open) .score-num { font-size: 2.1rem; }
+}
