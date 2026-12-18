@@ -265,3 +265,28 @@ def test_refresh_on_page_load(client):
     client.post("/api/me/demo", headers=headers)
     assert client.post("/api/sync/refresh", headers=headers).json()["started"] == []
     assert client.get("/api/sync/status", headers=headers).json() == {"running": [], "errors": []}
+
+
+def test_session_cookie_slides(client):
+    """Eingebettet (z. B. in Home Assistant) bleibt man angemeldet: ein älteres Cookie wird erneuert."""
+    from datetime import datetime, timezone
+
+    import jwt
+
+    from app.config import settings
+
+    _, email = register(client)
+    client.cookies.clear()
+    r = client.post("/api/auth/login", json={"email": email, "password": "geheim-123"})
+    uid = jwt.decode(r.cookies["bb_session"], settings.secret_key, algorithms=["HS256"])["sub"]
+    # frisches Cookie: nichts zu tun
+    assert "bb_session" not in client.get("/api/me").cookies
+    old = jwt.encode({"sub": uid, "tv": 0, "exp": datetime.now(timezone.utc) + timedelta(days=3)},
+                     settings.secret_key, algorithm="HS256")
+    client.cookies.clear()
+    client.cookies.set("bb_session", old, path="/api")
+    r = client.get("/api/me")
+    assert r.status_code == 200
+    renewed = jwt.decode(r.cookies["bb_session"], settings.secret_key, algorithms=["HS256"])
+    assert renewed["exp"] > datetime.now(timezone.utc).timestamp() + (settings.token_expire_days - 1) * 86400
+    client.cookies.clear()
