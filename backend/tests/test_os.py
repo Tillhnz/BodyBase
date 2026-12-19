@@ -1,0 +1,63 @@
+from datetime import date, datetime, timedelta
+
+from conftest import register
+
+
+def _seed(client, headers):
+    me = client.get("/api/me", headers=headers).json()
+    from app.database import SessionLocal
+    from app.importers.polyline import encode
+    from app.models import Activity, SleepSession
+    from app.store import Writer, day_ts
+    t = date.today()
+    with SessionLocal() as db:
+        w = Writer(db, me["id"], "files")
+        for i in range(60):
+            d = t - timedelta(days=i)
+            w.sample("hrv", day_ts(d), 60 + (i % 7))
+            w.sample("resting_hr", day_ts(d), 50 + (i % 3))
+            w.sample("weight", day_ts(d), 76 - i * 0.01)
+            w.sample("protein", day_ts(d), 140)
+            w.sample("calories_in", day_ts(d), 2400)
+            end = datetime.combine(d, datetime.min.time()) + timedelta(hours=7)
+            db.add(SleepSession(user_id=me["id"], source="files", source_id=f"s{i}", day=d, start=end - timedelta(hours=7, minutes=30),
+                                end=end, asleep_min=420, deep_min=80, rem_min=90, light_min=250, awake_min=20))
+            if i % 2 == 0:
+                pts = [(53.5 + k * 0.001, 10.0 + k * 0.001) for k in range(60)]
+                db.add(Activity(user_id=me["id"], source="files", source_id=f"a{i}", sport="ride" if i % 4 else "run", day=d,
+                                start=datetime.combine(d, datetime.min.time()) + timedelta(hours=17), duration_s=3600, moving_s=3500,
+                                distance_m=30000, polyline=encode(pts), name="Runde", avg_hr=140))
+        w.flush_samples()
+        db.commit()
+
+
+def test_os_screens(client):
+    headers, _ = register(client)
+    _seed(client, headers)
+    td = client.get("/api/os/today", headers=headers).json()
+    assert td["lead"] and td["accent"] and len(td["facts"]) >= 2
+    assert td["latest"]["route"] and len(td["week"]["days"]) == 7 and td["load"]["curve"]
+    assert any(d["label"] == "HRV" for d in td["readiness"]["drivers"])
+    h = client.get("/api/os/health", headers=headers).json()
+    assert h["sleep"]["asleep"] == 420 and len(h["nights"]) == 7 and h["hrv"]["baseline"]
+    tr = client.get("/api/os/training", headers=headers).json()
+    assert tr["recent"] and tr["mix"] and tr["lead"].endswith("Einheiten.")
+    n = client.get("/api/os/nutrition", headers=headers).json()
+    assert n["today"]["protein"] == 140 and n["targets"]["protein"]
+    s = client.get("/api/os/sources", headers=headers).json()
+    assert s["sources"] and s["coverage"]
+
+
+def test_plan_and_brain(client):
+    headers, _ = register(client)
+    _seed(client, headers)
+    race_day = (date.today() + timedelta(days=120)).isoformat()
+    assert client.post("/api/os/races", headers=headers, json={"name": "Velothon", "day": race_day, "goal": "unter 4 h", "priority": "A"}).status_code == 201
+    mon = date.today() - timedelta(days=date.today().weekday())
+    client.post("/api/os/sessions", headers=headers, json={"day": mon.isoformat(), "sport": "ride", "title": "Grundlage", "minutes": 90})
+    p = client.get("/api/os/plan", headers=headers).json()
+    assert p["block"]["phases"][0]["name"] == "Basis" and p["races"][0]["days_left"] == 120
+    assert any(d["sessions"] for d in p["week"]["days"]) and p["zones"]
+    client.post("/api/os/notes", headers=headers, json={"kind": "goal", "text": "Velothon unter 4 Stunden"})
+    b = client.get("/api/os/brain", headers=headers).json()
+    assert b["nodes"] and b["links"] and b["remembers"][0]["kind"] == "goal" and b["counts"]["plan"] == 1

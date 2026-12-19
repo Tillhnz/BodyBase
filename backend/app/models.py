@@ -361,3 +361,45 @@ class BodySegment(Base):
     kind: Mapped[str] = mapped_column(String(10))  # muscle | fat | ffm
     position: Mapped[int] = mapped_column(Integer)  # Segment-Code der Quelle
     value: Mapped[float] = mapped_column(Float)  # kg
+
+
+class Race(Base):
+    """Wettkampf oder Ziel-Event mit Datum, Zielzeit und Priorität (A = Saisonhöhepunkt)."""
+    __tablename__ = "races"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    day: Mapped[date] = mapped_column(Date)
+    sport: Mapped[str] = mapped_column(String(40), default="ride")
+    distance: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    goal: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    priority: Mapped[str] = mapped_column(String(1), default="A")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PlanSession(Base):
+    """Geplante Einheit an einem Tag (Wochenplan)."""
+    __tablename__ = "plan_sessions"
+    __table_args__ = (Index("ix_plan_sessions_user_day", "user_id", "day"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    day: Mapped[date] = mapped_column(Date)
+    sport: Mapped[str] = mapped_column(String(40), default="ride")
+    title: Mapped[str] = mapped_column(String(160))
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Note(Base):
+    """Was sich BodyBase über dich merkt: Ziele, Regeln, Körper, Notizen."""
+    __tablename__ = "notes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), default="note")  # goal | rule | body | note
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

@@ -89,9 +89,9 @@ def test_health_connect_route_and_skin_temp(client):
                "skin_temperature": [{"time": "2026-11-10T02:00:00Z", "avg_delta_celsius": 0.42}]}
     r = client.post("/api/ingest/health-connect", headers={"X-API-Key": k}, json=payload)
     assert r.status_code == 200, r.text
-    acts = client.get("/api/activities?days=30", headers=headers).json()
+    acts = client.get("/api/activities?days=3650", headers=headers).json()
     items = acts["items"] if isinstance(acts, dict) else acts
     a = next(x for x in items if x["start"].startswith("2026-11-10T07"))
     assert a["has_map"]
-    m = client.get("/api/metrics/skin_temp_dev?days=30", headers=headers).json()
+    m = client.get("/api/metrics/skin_temp_dev?days=3650", headers=headers).json()
     assert any(abs(p["value"] - 0.42) < 0.01 for p in m.get("series", m.get("points", [])))

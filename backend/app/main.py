@@ -9,6 +9,7 @@ from . import __version__, audit, server_settings, sync
 from .config import settings
 from .database import Base, SessionLocal, engine, ensure_columns
 from . import supplements  # noqa: F401 - Messgrößen der Supplements anmelden
+from .routers import os as os_router
 from .routers import account, admin, apikeys, auth, connections, data, habits, imports, labs, mapconfig, segments, strength, version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -74,7 +75,7 @@ async def guard(request, call_next):
     return response
 
 
-for r in (auth.router, account.router, data.router, connections.router, imports.router, admin.router, mapconfig.router, strength.router, habits.router, apikeys.router, segments.router, version.router, labs.router):
+for r in (auth.router, account.router, data.router, connections.router, imports.router, admin.router, mapconfig.router, strength.router, habits.router, apikeys.router, segments.router, version.router, labs.router, os_router.router):
     app.include_router(r)
 
 

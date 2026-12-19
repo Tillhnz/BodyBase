@@ -20,7 +20,7 @@ const INTRO = {
   blood: "Laborbefunde: auslesen, einordnen und mit deinen Körperdaten verknüpfen.",
 };
 
-export default function Health() {
+export default function Health({ embedded = false }) {
   const meta = useMeta();
   const [params, setParams] = useSearchParams();
   const cat = params.get("c") || "body";
@@ -37,8 +37,8 @@ export default function Health() {
   const counts = Object.fromEntries(CATEGORY_ORDER.map((c) => [c, meta.metrics.filter((m) => m.category === c && overview.metrics[m.key]).length]));
   return (
     <>
-      <div className="page-head">
-        <div><h1>Gesundheit</h1><p>{INTRO[cat]}</p></div>
+      <div className="page-head" id="messgroessen">
+        <div>{embedded ? <h2>Alle Messgrößen</h2> : <h1>Gesundheit</h1>}<p>{INTRO[cat]}</p></div>
         <div className="actions">
           <Segmented value={days} onChange={setDays} label="Zeitraum" options={[{ value: 7, label: "7 T" }, { value: 30, label: "30 T" }, { value: 90, label: "90 T" }, { value: 365, label: "1 J" }]} />
           <Link className="btn" to="/trends">Vergleichen</Link>

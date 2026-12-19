@@ -67,7 +67,7 @@ function SourceCard({ p, onOpen }) {
   );
 }
 
-export default function Sources({ user }) {
+export default function Sources({ user, embedded = false }) {
   const [params, setParams] = useSearchParams();
   const [filter, setFilter] = useState("all");
   const [{ data: list, loading }, setList] = useAsync(() => api.get("/providers"), []);
@@ -110,7 +110,7 @@ export default function Sources({ user }) {
     <>
       <div className="page-head">
         <div>
-          <h1>Quellen</h1>
+          {embedded ? <h2>Verbinden und verwalten</h2> : <h1>Quellen</h1>}
           <p>Jede Quelle liefert, was sie am besten kann. Doppelte Werte (etwa dieselbe Laufeinheit von Garmin und Strava) erkennt BodyBase und zählt sie nur einmal.</p>
         </div>
         <div className="actions"><button className="btn primary" onClick={() => setParams({ provider: "file" })}>Datei importieren</button></div>

@@ -6,7 +6,7 @@ import { toast } from "../components/feedback.jsx";
 import { Segmented, useAsync } from "../components/ui.jsx";
 import { fmtNum } from "../fmt.js";
 import { CATEGORY_ORDER, useMeta } from "../meta.js";
-import { getTheme, setTheme } from "../theme.js";
+import { LookPanel } from "../os/Look.jsx";
 import { useProviders } from "./Sources.jsx";
 
 const num = (s) => (s === "" || s == null ? null : Number(String(s).replace(",", ".")));
@@ -42,11 +42,12 @@ function Profile({ user, onChange }) {
 function Goals({ user, onChange }) {
   const g = { steps: 8000, active_minutes: 30, sleep_duration: null, weight: null, ...(user.prefs?.goals || {}) };
   const [f, setF] = useState({ steps: g.steps ?? "", active_minutes: g.active_minutes ?? "", sleep_h: g.sleep_duration ? String(g.sleep_duration / 60).replace(".", ",") : "",
-    weight: g.weight ?? "" });
+    weight: g.weight ?? "", calories_in: g.calories_in ?? "", protein: g.protein ?? "", carbs: g.carbs ?? "", fat: g.fat ?? "" });
   async function save(e) {
     e.preventDefault();
     const goals = { ...(user.prefs?.goals || {}), steps: num(f.steps), active_minutes: num(f.active_minutes),
-      sleep_duration: num(f.sleep_h) != null ? Math.round(num(f.sleep_h) * 60) : null, weight: num(f.weight) };
+      sleep_duration: num(f.sleep_h) != null ? Math.round(num(f.sleep_h) * 60) : null, weight: num(f.weight),
+      calories_in: num(f.calories_in), protein: num(f.protein), carbs: num(f.carbs), fat: num(f.fat) };
     try {
       onChange(await api.put("/me/prefs", { goals }));
       toast("Ziele gespeichert");
@@ -62,6 +63,10 @@ function Goals({ user, onChange }) {
         <label>Schlaf-Grundbedarf (Stunden)<input inputMode="decimal" value={f.sleep_h} placeholder="nach Alter" onChange={(e) => setF({ ...f, sleep_h: e.target.value })} />
           <small className="muted">Leer = nach Alter. Der tägliche Bedarf passt sich automatisch an Belastung, Schlafschuld und Erholung an.</small></label>
         <label>Zielgewicht (kg)<input inputMode="decimal" value={f.weight} onChange={(e) => setF({ ...f, weight: e.target.value })} placeholder="kein Ziel" /></label>
+        <label>Kalorien pro Tag (kcal)<input inputMode="numeric" value={f.calories_in} onChange={(e) => setF({ ...f, calories_in: e.target.value })} placeholder="kein Ziel" /></label>
+        <label>Eiweiß pro Tag (g)<input inputMode="numeric" value={f.protein} onChange={(e) => setF({ ...f, protein: e.target.value })} placeholder="1,8 g je kg" /></label>
+        <label>Kohlenhydrate pro Tag (g)<input inputMode="numeric" value={f.carbs} onChange={(e) => setF({ ...f, carbs: e.target.value })} placeholder="kein Ziel" /></label>
+        <label>Fett pro Tag (g)<input inputMode="numeric" value={f.fat} onChange={(e) => setF({ ...f, fat: e.target.value })} placeholder="0,8 g je kg" /></label>
       </div>
       <div className="actions"><button className="btn primary">Speichern</button></div>
     </form>
@@ -216,7 +221,6 @@ function Account() {
 }
 
 export default function Settings({ user, onChange }) {
-  const [theme, setThemeState] = useState(getTheme());
   const [{ data: overview }] = useAsync(() => api.get("/overview"), []);
   const total = overview ? Object.values(overview.metrics).reduce((s, m) => s + m.count, 0) : null;
   return (
@@ -231,8 +235,7 @@ export default function Settings({ user, onChange }) {
           <Goals user={user} onChange={onChange} />
           <section className="panel">
             <h2>Darstellung</h2>
-            <Segmented value={theme} onChange={(v) => { setTheme(v); setThemeState(v); }} label="Darstellung"
-              options={[{ value: "auto", label: "Wie das Gerät" }, { value: "light", label: "Hell" }, { value: "dark", label: "Dunkel" }]} />
+            <LookPanel />
           </section>
           <Priority user={user} onChange={onChange} />
         </div>
