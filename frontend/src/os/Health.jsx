@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api.js";
 import { fmtDay, fmtMinutes, fmtNum } from "../fmt.js";
 import { useDataVersion } from "../refresh.js";
@@ -15,6 +15,7 @@ const STAGES = [
 export default function OsHealth() {
   const ver = useDataVersion();
   const [params] = useSearchParams();
+  const navigate = useNavigate();
   const [{ data, error }] = useAsync(() => api.get("/os/health"), [ver]);
   const deep = params.get("c");
   useEffect(() => {
@@ -83,13 +84,15 @@ export default function OsHealth() {
         )}
 
         {d.body_battery && (
-          <Card title="Körperbatterie" tag={d.body_battery.estimated ? "geschätzt" : "täglich"} source={d.body_battery.source}
-            to={d.body_battery.estimated ? undefined : "/metric/body_battery"}
+          <Card title="Körperbatterie" tag={d.body_battery.estimated ? "geschätzt" : "Garmin"} source={d.body_battery.source} to="/battery" span={2}
             foot={d.body_battery.estimated ? "aus HRV, Ruhepuls, Schlaf und Belastung" : null}>
-            <Big value={d.body_battery.now ?? d.body_battery.series.at(-1).value} sub={d.body_battery.estimated ? "jetzt · Punkte: morgens geladen" : null} />
-            <DotStrip data={d.body_battery.series.slice(-21)} color="var(--c-recovery)"
-              format={(v) => (d.body_battery.estimated ? `morgens ${Math.round(v)}` : `${Math.round(v)}`)} />
-          </Card>
+            <Big value={d.body_battery.now ?? d.body_battery.series.at(-1).value} unit="/ 100"
+              sub={d.body_battery.estimated ? "jetzt · Linien: morgens geladen und Tiefstwert am Abend" : null} />
+            <OsLine height={120} zero onPick={(day) => navigate(`/battery?day=${day}`)} format={(v) => `${Math.round(v)}`}
+              series={[
+                { key: "hi", label: d.body_battery.estimated ? "Morgens" : "Body Battery", color: "var(--c-recovery)", data: d.body_battery.series },
+                ...(d.body_battery.estimated ? [{ key: "lo", label: "Abends", color: "var(--warn)", data: d.body_battery.series.map((p) => ({ day: p.day, value: p.low })) }] : []),
+              ]} /></Card>
         )}
 
         {d.bio_age && (

@@ -15,6 +15,7 @@ import Nutrition from "./os/Nutrition.jsx";
 import OsSources from "./os/Sources.jsx";
 import Plan from "./os/Plan.jsx";
 import Brain from "./os/Brain.jsx";
+import Battery from "./os/Battery.jsx";
 import Login from "./pages/Login.jsx";
 import MetricDetail from "./pages/MetricDetail.jsx";
 import Settings from "./pages/Settings.jsx";
@@ -85,6 +86,7 @@ export default function App() {
             <Route path="/nutrition" element={<Nutrition />} />
             <Route path="/plan" element={<Plan />} />
             <Route path="/brain" element={<Brain />} />
+            <Route path="/battery" element={<Battery />} />
             <Route path="/activities" element={<Activities />} />
             <Route path="/activities/:id" element={<ActivityDetail />} />
             <Route path="/heatmap" element={<Heatmap />} />

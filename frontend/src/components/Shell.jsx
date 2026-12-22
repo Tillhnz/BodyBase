@@ -70,7 +70,7 @@ export default function Shell({ user, onLogout, children }) {
     setMore(false);
     const all = [...NAV, ...MORE];
     const hit = [...all].reverse().find((n) => (n.end ? pathname === n.to : pathname.startsWith(n.to)));
-    const extra = pathname.startsWith("/admin") ? "Administration" : pathname.startsWith("/metric") ? "Messgröße" : null;
+    const extra = pathname.startsWith("/admin") ? "Administration" : pathname.startsWith("/metric") ? "Messgröße" : pathname.startsWith("/battery") ? "Körperbatterie" : null;
     document.title = extra ? `${extra} · BodyBase` : hit ? `${hit.label} · BodyBase` : "BodyBase";
   }, [pathname]);
   const inMore = MORE.some((n) => pathname.startsWith(n.to)) || ["/nutrition", "/brain", "/sources", "/admin", "/metric"].some((p) => pathname.startsWith(p));

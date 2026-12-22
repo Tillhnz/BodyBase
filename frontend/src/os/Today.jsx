@@ -1,17 +1,18 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api.js";
 import { fmtDay, fmtMinutes, fmtNum } from "../fmt.js";
 import { useDataVersion } from "../refresh.js";
 import { EmptyState, useAsync } from "../components/ui.jsx";
 import { HabitRow } from "../habits/HabitsToday.jsx";
 import { Big, Card, Grid, OsLoading, Ring, Row, Screen, signed } from "./kit.jsx";
-import { OsBars, OsLine, RouteLine, SPORT_COLORS } from "./charts.jsx";
+import { DayCurve, OsBars, OsLine, RouteLine, SPORT_COLORS } from "./charts.jsx";
 
 const ringColor = (v) => (v == null ? "var(--mute)" : v >= 70 ? "var(--good)" : v >= 45 ? "var(--accent)" : "var(--warn)");
 
 export default function Today() {
   const ver = useDataVersion();
+  const navigate = useNavigate();
   const [{ data, error }] = useAsync(() => api.get("/os/today"), [ver]);
   if (error) return <EmptyState title="Heute ließ sich nicht laden" text={error.message} />;
   if (!data) return <OsLoading />;
@@ -63,8 +64,8 @@ export default function Today() {
               {d.latest.avg_hr && <span><b>{d.latest.avg_hr}</b> bpm</span>}
               {d.latest.elevation ? <span><b>{d.latest.elevation}</b> hm</span> : null}
             </div>
-            <p className="os-note">{fmtDay(d.latest.day)} · {d.latest.route ? "Anfang und Ende um 500 m gekürzt"
-              : "ohne GPS-Strecke – die kommt nur mit, wenn eine Quelle sie aufzeichnet (Handy oder Uhr über Health Connect, Strava, GPX)"}</p>
+            <p className="os-note">{fmtDay(d.latest.day)}{d.latest.route ? " · Anfang und Ende um 500 m gekürzt"
+              : ["ride", "run", "hike", "walk", "gravel", "mtb", "swim_open"].includes(d.latest.sport) ? " · ohne GPS-Strecke" : ""}</p>
           </Card>
         )}
 
@@ -108,10 +109,13 @@ export default function Today() {
         )}
 
         {d.body_battery && (
-          <Card title="Körperbatterie" tag={d.body_battery.estimated ? "geschätzt" : "Garmin"} source={d.body_battery.source} to="/health"
-            foot={d.body_battery.estimated ? "geladen nach Bereitschaft, entladen durch Tag und Training" : null}>
+          <Card title="Körperbatterie" tag={d.body_battery.estimated ? "geschätzt" : "Garmin"} source={d.body_battery.source} to="/battery">
             <Big value={d.body_battery.now ?? d.body_battery.series.filter((p) => p.value != null).at(-1)?.value} unit="/ 100"
               sub={d.body_battery.estimated && d.body_battery.series.at(-1)?.value != null ? `morgens ${d.body_battery.series.at(-1).value}` : null} />
+            {d.body_battery.today
+              ? <Link to="/battery" className="os-chart-link" aria-label="Tagesverlauf öffnen"><DayCurve points={d.body_battery.today.points} events={d.body_battery.today.events} height={96} /></Link>
+              : <OsLine height={80} xLabels={false} zero series={[{ key: "b", label: "Body Battery", color: "var(--c-recovery)", data: d.body_battery.series }]}
+                onPick={(day) => navigate(`/battery?day=${day}`)} />}
           </Card>
         )}
 

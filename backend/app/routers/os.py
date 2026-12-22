@@ -46,6 +46,11 @@ def plan_screen(week: date | None = None, user: User = Depends(current_user), db
     return V.screen_plan(db, user, week)
 
 
+@router.get("/battery")
+def battery_screen(day: date | None = None, days: int = 30, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return V.screen_battery(db, user, day, max(7, min(days, 90)))
+
+
 @router.get("/brain")
 def brain_screen(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return V.screen_brain(db, user)

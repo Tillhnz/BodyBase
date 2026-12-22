@@ -591,3 +591,22 @@ a.os-card-link::after { content: ""; position: absolute; inset: calc(var(--card-
 
 .os-coach a.link, .os-races .link { font-size: 0.8rem; }
 .os-src-title .logo { width: 26px; height: 26px; font-size: 0.66rem; border-radius: 8px; }
+
+/* Antippbare Diagramme und Tagesverlauf */
+.os-chart.pick, .os-bar.pick, .os-ev.pick, .os-chart-link { cursor: pointer; }
+.os-chart-link { display: block; color: inherit; text-decoration: none; position: relative; z-index: 1; }
+.os-tip em { font-style: normal; font-size: 0.68rem; opacity: 0.6; margin-top: 2px; }
+.os-sel { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 2 3; }
+.os-gridline { stroke: var(--hair); stroke-width: 1; }
+.os-ev line { stroke: color-mix(in srgb, var(--chalk) 22%, transparent); stroke-dasharray: 2 4; }
+.os-ev circle { fill: var(--ink); stroke-width: 2.5; stroke: var(--mute); }
+.os-ev.training circle { stroke: var(--c-activity); }
+.os-ev.sleep circle { stroke: var(--c-sleep); }
+.os-ev.wake circle { stroke: var(--warn); }
+.os-ev.pick:hover circle { fill: var(--c-activity); }
+.os-ev-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.os-ev-chip { font-size: 0.76rem; font-weight: 700; padding: 5px 11px; border-radius: 999px; background: color-mix(in srgb, var(--chalk) 7%, transparent); color: var(--chalk); text-decoration: none; border-left: 3px solid var(--mute); }
+.os-ev-chip.training { border-left-color: var(--c-activity); }
+.os-ev-chip.sleep { border-left-color: var(--c-sleep); }
+.os-ev-chip.wake { border-left-color: var(--warn); }
+a.os-ev-chip:hover { background: color-mix(in srgb, var(--c-activity) 18%, transparent); }

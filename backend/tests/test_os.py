@@ -85,3 +85,27 @@ def test_latest_route_from_duplicate_and_battery_estimate(client):
     assert td["body_battery"]["estimated"] and td["body_battery"]["series"][-1]["value"]
     h = client.get("/api/os/health", headers=headers).json()
     assert h["body_battery"]["estimated"]
+
+
+def test_walk_without_gps_is_skipped_and_battery_screen(client):
+    headers, _ = register(client)
+    _seed(client, headers)
+    me = client.get("/api/me", headers=headers).json()
+    from app.database import SessionLocal
+    from app.models import Activity
+    t = date.today()
+    with SessionLocal() as db:
+        db.add(Activity(user_id=me["id"], source="google_fit", source_id="walk1", sport="walk", day=t,
+                        start=datetime.combine(t, datetime.min.time()) + timedelta(hours=20), duration_s=1200, name="Gehen"))
+        db.add(Activity(user_id=me["id"], source="hevy", source_id="str1", sport="strength", day=t,
+                        start=datetime.combine(t, datetime.min.time()) + timedelta(hours=18), duration_s=3600, name="Push"))
+        db.commit()
+    td = client.get("/api/os/today", headers=headers).json()
+    assert td["latest"]["name"] == "Push"
+    b = client.get("/api/os/battery", headers=headers).json()
+    assert b["estimated"] and len(b["days"]) == 30 and b["curve"]["points"]
+    assert all(0 <= p[1] <= 100 for p in b["curve"]["points"])
+    past = (t - timedelta(days=2)).isoformat()
+    b2 = client.get(f"/api/os/battery?day={past}", headers=headers).json()
+    assert b2["curve"]["day"] == past and b2["curve"]["points"][-1][0] >= 1430
+    assert any(e["kind"] == "training" for e in b2["curve"]["events"])

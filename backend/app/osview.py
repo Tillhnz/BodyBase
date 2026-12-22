@@ -89,16 +89,21 @@ def _load_curve(ctx, t: date, days: int):
     return out
 
 
+WALKS = ("walk",)
+
+
 def _latest_route(db, user):
-    """Neueste Einheit (ohne Krafttraining) mit ihrer Strecke. Fehlt der Haupteinheit die Strecke (z. B. von WHOOP),
-    zählt die einer Doppelung (Health Connect, Strava, Datei). Ergebnis: (Einheit, Polyline oder None)."""
-    a = db.scalars(select(Activity).where(Activity.user_id == user.id, Activity.duplicate_of.is_(None),
-                                          Activity.sport.notin_(["strength", "yoga", "pilates", "meditation"]))
-                   .order_by(Activity.start.desc()).limit(1)).first()
-    if a is None:
-        return None, None
-    poly = a.polyline or db.scalar(select(Activity.polyline).where(Activity.duplicate_of == a.id, Activity.polyline.isnot(None)).limit(1))
-    return a, poly
+    """Neueste echte Einheit mit ihrer Strecke. Gehen zählt nur mit GPS-Strecke – Spaziergänge, die das Handy von selbst
+    erfasst, sind keine Einheiten. Fehlt der Haupteinheit die Strecke (z. B. von WHOOP), zählt die einer Doppelung
+    (Health Connect, Strava, Datei). Ergebnis: (Einheit, Polyline oder None)."""
+    rows = db.scalars(select(Activity).where(Activity.user_id == user.id, Activity.duplicate_of.is_(None))
+                      .order_by(Activity.start.desc()).limit(60)).all()
+    for a in rows:
+        poly = a.polyline or db.scalar(select(Activity.polyline).where(Activity.duplicate_of == a.id, Activity.polyline.isnot(None)).limit(1))
+        if a.sport in WALKS and not poly:
+            continue
+        return a, poly
+    return None, None
 
 
 def _activity_row(a: Activity) -> dict:
@@ -219,39 +224,141 @@ def screen_today(db: Session, user: User) -> dict:
 
 # ---------------------------------------------------------------- Körperbatterie
 
-def body_battery(db: Session, user: User, days: int = 21) -> dict | None:
-    """Body Battery von Garmin, sonst eine eigene Schätzung im selben Sinn (0–100):
-    morgens geladen nach Bereitschaft (HRV, Ruhepuls, Schlaf, Belastung), tagsüber entladen um etwa 3 Punkte je wache
-    Stunde plus die Trainingslast. Heute zählt die Entladung nur bis jetzt."""
-    garmin = _series(db, user, "body_battery", days)
-    if garmin:
-        return {"series": garmin, "now": garmin[-1]["value"], "source": _src(db, user, "body_battery"), "estimated": False}
+BB_DRAIN_H = 3.0      # Punkte je wache Stunde
+BB_CHARGE_H = 7.0     # Punkte je Stunde Schlaf, bis zur Morgenladung
+BB_TRAIN = 0.25       # Punkte je Trainingslast-Punkt (TRIMP)
+
+
+def _bb_day(ctx, d: date, zone, now: datetime, prev: float | None) -> dict | None:
+    """Ein Tag der geschätzten Körperbatterie im 10-Minuten-Raster.
+    Nachts lädt sie bis zum Aufwachen auf den Morgenwert (aus der Bereitschaft), tagsüber entlädt sie gleichmäßig,
+    Training zieht zusätzlich während der Einheit ab, nach dem Zubettgehen lädt sie wieder."""
+    r = ctx.readiness(d)
+    if not r:
+        return None
+    high = 15 + 0.85 * r["value"]
+
+    def loc(x):
+        return x.replace(tzinfo=timezone.utc).astimezone(zone)
+    day0 = datetime.combine(d, time(0), zone)
+    night = ctx.nights.get(d)
+    if night and night.end and night.start:
+        sleep_start, wake = loc(night.start), loc(night.end)
+    else:
+        wake = datetime.combine(d, time(7), zone)
+        sleep_start = wake - timedelta(hours=7, minutes=30)
+    nxt = ctx.nights.get(d + timedelta(days=1))
+    bed = loc(nxt.start) if nxt and nxt.start else datetime.combine(d, time(23), zone)
+    if bed <= wake:
+        bed = wake + timedelta(hours=16)
+    start = prev if prev is not None else max(5.0, high - 45)
+    acts = []
+    for a in ctx.acts.get(d, []):
+        st = loc(a.start)
+        dur = max(60, a.duration_s or a.moving_s or 0)
+        acts.append((st, st + timedelta(seconds=dur), ctx.activity_load(a) * BB_TRAIN, a))
+    end = min(now, day0 + timedelta(days=1)) if d == now.date() else day0 + timedelta(days=1)
+    pts, low, v_bed = [], None, None
+    m = day0
+    while m <= end:
+        if m < wake:
+            s0 = max(day0, sleep_start)
+            if m <= s0:
+                v = start
+            else:
+                v = start + (high - start) * ((m - s0) / (wake - s0) if wake > s0 else 1)
+        elif m <= bed:
+            v = high - (m - wake).total_seconds() / 3600 * BB_DRAIN_H
+            for st, en, drain, _ in acts:
+                if m >= en:
+                    v -= drain
+                elif m > st:
+                    v -= drain * (m - st) / (en - st)
+            v = max(5.0, v)
+            low = v if low is None else min(low, v)
+            v_bed = v
+        else:
+            v = min(100.0, (v_bed if v_bed is not None else start) + (m - bed).total_seconds() / 3600 * BB_CHARGE_H)
+        pts.append([int((m - day0).total_seconds() // 60), round(v, 1)])
+        m += timedelta(minutes=10)
+    if not pts:
+        return None
+    events = [{"minute": int((wake - day0).total_seconds() // 60), "label": "aufgewacht", "kind": "wake"}] if day0 <= wake <= end else []
+    for st, en, drain, a in acts:
+        if st <= end:
+            events.append({"minute": int((st - day0).total_seconds() // 60), "label": a.name or SPORTS.get(a.sport, a.sport),
+                           "kind": "training", "drain": round(drain), "activity_id": a.id})
+    if day0 <= bed <= end:
+        events.append({"minute": int((bed - day0).total_seconds() // 60), "label": "Schlafen", "kind": "sleep"})
+    return {"day": d.isoformat(), "high": round(high), "low": round(low if low is not None else pts[-1][1]),
+            "end": pts[-1][1], "points": pts, "events": events, "readiness": r["value"]}
+
+
+def _bb_days(db, user, days: int, until: date | None = None):
     from . import scores
     t = today()
-    ctx = scores.Context(db, user, t - timedelta(days=days + 70), t)
+    until = min(until or t, t)
+    first = until - timedelta(days=days - 1)
+    ctx = scores.Context(db, user, first - timedelta(days=70), t)
     zone = tz()
     now = datetime.now(zone)
-    out, current = [], None
-    for i in range(days - 1, -1, -1):
-        d = t - timedelta(days=i)
-        r = ctx.readiness(d)
-        if not r:
-            out.append({"day": d.isoformat(), "value": None})
-            continue
-        high = 15 + 0.85 * r["value"]
-        night = ctx.nights.get(d)
-        wake = night.end.replace(tzinfo=timezone.utc).astimezone(zone) if night and night.end else datetime.combine(d, time(7), zone)
-        awake_h = 16.0
-        if d == t:
-            awake_h = max(0.0, min(16.0, (now - wake).total_seconds() / 3600))
-        drain = awake_h * 3.0 + ctx.load(d)["training"] * 0.25
-        low = max(5.0, high - drain)
-        out.append({"day": d.isoformat(), "value": round(high), "low": round(low)})
-        if d == t:
-            current = round(low)
-    if all(p["value"] is None for p in out):
+    out, prev = [], None
+    for i in range(days + 2, -1, -1):  # zwei Tage Vorlauf für den Startwert
+        d = until - timedelta(days=i)
+        x = _bb_day(ctx, d, zone, now, prev)
+        prev = x["end"] if x else None
+        if d >= first:
+            out.append(x or {"day": d.isoformat(), "high": None, "low": None, "points": [], "events": []})
+    return out
+
+
+def body_battery(db: Session, user: User, days: int = 21) -> dict | None:
+    """Body Battery von Garmin, sonst die eigene Schätzung (0–100). series: Morgenwert (value) und Tiefstwert (low) je Tag,
+    today: Verlauf von heute in 10-Minuten-Schritten."""
+    garmin = _series(db, user, "body_battery", days)
+    if garmin:
+        return {"series": garmin, "now": garmin[-1]["value"], "source": _src(db, user, "body_battery"), "estimated": False, "today": None}
+    ds = _bb_days(db, user, days)
+    if all(x["high"] is None for x in ds):
         return None
-    return {"series": out, "now": current, "source": "BodyBase (geschätzt)", "estimated": True}
+    last = ds[-1]
+    return {"series": [{"day": x["day"], "value": x["high"], "low": x["low"]} for x in ds],
+            "now": last["points"][-1][1] if last["points"] else None, "today": last if last["points"] else None,
+            "source": "BodyBase (geschätzt)", "estimated": True}
+
+
+def screen_battery(db: Session, user: User, day: date | None = None, days: int = 30) -> dict:
+    """Eigene Seite der Körperbatterie: Verlauf eines Tages und die letzten Tage als Spanne von morgens bis abends."""
+    t = today()
+    garmin = _series(db, user, "body_battery", days)
+    if garmin:
+        return {"date": "Körperbatterie · Garmin", "lead": f"Körperbatterie {round(garmin[-1]['value'])}.", "accent": "Gemessen von Garmin.",
+                "facts": [f"Schnitt {round(sum(p['value'] for p in garmin) / len(garmin))}", f"{len(garmin)} Tage"], "estimated": False,
+                "days": [{"day": p["day"], "high": round(p["value"]), "low": None} for p in garmin], "curve": None, "source": _src(db, user, "body_battery")}
+    ds = _bb_days(db, user, days)
+    sel = day or t
+    cur = next((x for x in ds if x["day"] == sel.isoformat()), None)
+    if cur is None or not cur["points"]:
+        extra = _bb_days(db, user, 1, sel)
+        cur = extra[0] if extra and extra[0]["points"] else None
+    have = [x for x in ds if x["high"] is not None]
+    if not have:
+        return {"date": "Körperbatterie", "lead": "Noch keine Körperbatterie.", "accent": "Es fehlen HRV, Ruhepuls oder Schlaf.",
+                "facts": [], "estimated": True, "days": [], "curve": None, "source": None}
+    last = ds[-1]
+    now_v = round(last["points"][-1][1]) if last["points"] else None
+    if now_v is not None:
+        lead = f"Körperbatterie {now_v}."
+        accent = "Voll geladen." if now_v >= 75 else "Genug für heute." if now_v >= 40 else "Bald aufladen."
+    else:
+        lead, accent = "Körperbatterie", "noch ohne heutige Werte."
+    avg_hi = round(sum(x["high"] for x in have) / len(have))
+    return {"date": _date_line(t, "Körperbatterie · geschätzt"), "lead": lead, "accent": accent,
+            "facts": [f for f in [f"morgens {last['high']}" if last["high"] else "", f"Schnitt morgens {avg_hi}",
+                      f"Training heute −{sum(e.get('drain', 0) for e in last['events'])}" if any(e["kind"] == "training" for e in last["events"]) else ""] if f],
+            "estimated": True, "source": "BodyBase (geschätzt)",
+            "days": [{"day": x["day"], "high": x["high"], "low": x["low"]} for x in ds], "curve": cur,
+            "model": {"drain_h": BB_DRAIN_H, "charge_h": BB_CHARGE_H, "train": BB_TRAIN}}
 
 
 # ---------------------------------------------------------------- Gesundheit

@@ -23,7 +23,7 @@ function Tip({ x, w, children }) {
  * Linien über Tage. series: [{ key, label, color, data: [{ day, value }] }]. band: [lo, hi] grauer Bereich (z. B. eigener Schnitt).
  * Erste Reihe bekommt eine Fläche, wenn area gesetzt ist.
  */
-export function OsLine({ series, height = 140, band, base, format = (v) => fmtNum(v), area = true, zero = false, dots = false, xLabels = true, unit = "" }) {
+export function OsLine({ series, height = 140, band, base, format = (v) => fmtNum(v), area = true, zero = false, dots = false, xLabels = true, unit = "", onPick, selected }) {
   const [ref, w] = useWidth(320);
   const [hover, setHover] = useState(null);
   const days = useMemo(() => {
@@ -53,8 +53,10 @@ export function OsLine({ series, height = 140, band, base, format = (v) => fmtNu
   const hd = hover != null ? days[hover] : null;
   const ticks = xLabels ? [0, Math.floor((days.length - 1) / 2), days.length - 1].filter((v, i, a) => a.indexOf(v) === i) : [];
   return (
-    <div ref={ref} className="os-chart" style={{ height }} onPointerMove={onMove} onPointerLeave={() => setHover(null)} onPointerDown={onMove}>
+    <div ref={ref} className={`os-chart${onPick ? " pick" : ""}`} style={{ height }} onPointerMove={onMove} onPointerLeave={() => setHover(null)} onPointerDown={onMove}
+      onClick={onPick ? (e) => { e.preventDefault(); e.stopPropagation(); if (hd) onPick(hd); } : undefined}>
       <svg width={w} height={height} role="img" aria-label={series.map((s) => s.label).join(", ")}>
+        {selected && days.includes(selected) && <line x1={x(selected)} x2={x(selected)} y1={0} y2={H} className="os-sel" />}
         {band && <rect x={0} width={w} y={y(band[1])} height={Math.max(1, y(band[0]) - y(band[1]))} className="os-band" />}
         {base != null && <line x1={0} x2={w} y1={y(base)} y2={y(base)} className="os-base" />}
         {paths.map((p, i) => (
@@ -84,6 +86,7 @@ export function OsLine({ series, height = 140, band, base, format = (v) => fmtNu
             const q = p.pts.find((z) => z.day === hd);
             return q ? <span key={p.key}><i style={{ background: p.color || "var(--accent)" }} />{p.label} <strong>{format(q.value)}{unit}</strong></span> : null;
           })}
+          {onPick && <em>antippen für Details</em>}
         </Tip>
       )}
     </div>
@@ -93,7 +96,7 @@ export function OsLine({ series, height = 140, band, base, format = (v) => fmtNu
 /**
  * Balken. data: [{ key, label, value, parts?: [{ label, value, color }], muted?, tip? }]. goal = Linie.
  */
-export function OsBars({ data, height = 130, goal, format = (v) => fmtNum(v), color = "var(--accent)", unit = "", labelEvery = 1, tipLabel }) {
+export function OsBars({ data, height = 130, goal, format = (v) => fmtNum(v), color = "var(--accent)", unit = "", labelEvery = 1, tipLabel, renderTip, onPick }) {
   const [ref, w] = useWidth(320);
   const [hover, setHover] = useState(null);
   const max = Math.max(goal || 0, ...data.map((d) => d.value || 0)) || 1;
@@ -110,7 +113,8 @@ export function OsBars({ data, height = 130, goal, format = (v) => fmtNum(v), co
           const parts = d.parts?.length ? d.parts : [{ value: d.value || 0, color: d.color || color }];
           let acc = 0;
           return (
-            <g key={d.key ?? i} onPointerEnter={() => setHover(i)} onPointerDown={() => setHover(i)} className={`os-bar${d.muted ? " muted" : ""}${hover === i ? " on" : ""}`}
+            <g key={d.key ?? i} onPointerEnter={() => setHover(i)} onPointerDown={() => setHover(i)} onClick={onPick ? () => onPick(d) : undefined}
+              className={`os-bar${d.muted ? " muted" : ""}${hover === i ? " on" : ""}${onPick ? " pick" : ""}`}
               style={{ animationDelay: `${i * 35}ms` }}>
               <rect x={i * bw} y={0} width={bw} height={H} fill="transparent" />
               {parts.map((p, j) => {
@@ -131,7 +135,7 @@ export function OsBars({ data, height = 130, goal, format = (v) => fmtNum(v), co
       {hover != null && data[hover] && (
         <Tip x={hover * bw + bw / 2} w={w}>
           <b>{tipLabel ? tipLabel(data[hover]) : data[hover].tip || data[hover].label}</b>
-          {data[hover].parts?.length > 1
+          {renderTip ? renderTip(data[hover]) : data[hover].parts?.length > 1
             ? data[hover].parts.filter((p) => p.value).map((p) => <span key={p.label}><i style={{ background: p.color }} />{p.label} <strong>{format(p.value)}{unit}</strong></span>)
             : <span><strong>{data[hover].value != null ? `${format(data[hover].value)}${unit}` : "keine Daten"}</strong></span>}
         </Tip>
@@ -266,4 +270,61 @@ export const SPORT_COLORS = ["var(--accent)", "var(--c-activity)", "var(--c-reco
 
 export function weekdayLetter(iso) {
   return "SMDMDFS"[parseDay(iso).getDay()];
+}
+
+
+/**
+ * Verlauf über einen Tag (Minuten 0–1440), z. B. Körperbatterie. events: [{ minute, label, kind }] als Marken.
+ * Fadenkreuz mit Uhrzeit und Wert; onPickEvent beim Antippen einer Marke.
+ */
+export function DayCurve({ points, events = [], height = 200, color = "var(--c-recovery)", max = 100, unit = "", onPickEvent }) {
+  const [ref, w] = useWidth(320);
+  const [hover, setHover] = useState(null);
+  if (!points?.length) return <div ref={ref} className="os-chart empty" style={{ height }} />;
+  const H = height - 20;
+  const x = (m) => (m / 1440) * (w - 8) + 4;
+  const y = (v) => 6 + (1 - v / max) * (H - 10);
+  const d = points.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  const last = points[points.length - 1];
+  const hhmm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(Math.round(m % 60)).padStart(2, "0")}`;
+  const onMove = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const m = ((e.clientX - r.left - 4) / (w - 8)) * 1440;
+    let best = 0;
+    for (let i = 0; i < points.length; i++) if (Math.abs(points[i][0] - m) < Math.abs(points[best][0] - m)) best = i;
+    setHover(Math.abs(points[best][0] - m) < 40 ? best : null);
+  };
+  const hp = hover != null ? points[hover] : null;
+  const near = hp ? events.find((ev) => Math.abs(ev.minute - hp[0]) <= 20) : null;
+  return (
+    <div ref={ref} className="os-chart" style={{ height }} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)}>
+      <svg width={w} height={height} role="img" aria-label="Tagesverlauf">
+        {[25, 50, 75].map((v) => <line key={v} x1={0} x2={w} y1={y(v)} y2={y(v)} className="os-gridline" />)}
+        <g style={{ "--lc": color }}>
+          <path d={`${d}L${x(last[0])},${H}L${x(points[0][0])},${H}Z`} className="os-area" />
+          <path d={d} className="os-line" pathLength="1" />
+        </g>
+        <circle cx={x(last[0])} cy={y(last[1])} r={4.5} className="os-hdot" style={{ "--lc": color }} />
+        {events.map((ev, i) => (
+          <g key={i} className={`os-ev ${ev.kind}${onPickEvent && ev.activity_id ? " pick" : ""}`} transform={`translate(${x(ev.minute)},0)`}
+            onClick={onPickEvent && ev.activity_id ? () => onPickEvent(ev) : undefined}>
+            <line y1={0} y2={H} />
+            <circle cy={H} r={5} />
+            <title>{`${hhmm(ev.minute)} ${ev.label}${ev.drain ? ` (−${ev.drain})` : ""}`}</title>
+          </g>
+        ))}
+        {hp && <><line x1={x(hp[0])} x2={x(hp[0])} y1={0} y2={H} className="os-cross" /><circle cx={x(hp[0])} cy={y(hp[1])} r={4.5} className="os-hdot" style={{ "--lc": color }} /></>}
+        {[0, 360, 720, 1080, 1440].map((m) => (
+          <text key={m} x={x(m)} y={height - 4} className="os-axis" textAnchor={m === 0 ? "start" : m === 1440 ? "end" : "middle"}>{m === 1440 ? "24 Uhr" : `${m / 60} Uhr`}</text>
+        ))}
+      </svg>
+      {hp && (
+        <Tip x={x(hp[0])} w={w}>
+          <b>{hhmm(hp[0])} Uhr</b>
+          <span><strong>{Math.round(hp[1])}{unit}</strong></span>
+          {near && <span>{near.label}{near.drain ? ` · −${near.drain}` : ""}</span>}
+        </Tip>
+      )}
+    </div>
+  );
 }
