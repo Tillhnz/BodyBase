@@ -61,3 +61,27 @@ def test_plan_and_brain(client):
     client.post("/api/os/notes", headers=headers, json={"kind": "goal", "text": "Velothon unter 4 Stunden"})
     b = client.get("/api/os/brain", headers=headers).json()
     assert b["nodes"] and b["links"] and b["remembers"][0]["kind"] == "goal" and b["counts"]["plan"] == 1
+
+
+def test_latest_route_from_duplicate_and_battery_estimate(client):
+    headers, _ = register(client)
+    _seed(client, headers)
+    me = client.get("/api/me", headers=headers).json()
+    from app.database import SessionLocal
+    from app.importers.polyline import encode
+    from app.models import Activity
+    t = date.today()
+    start = datetime.combine(t, datetime.min.time()) + timedelta(hours=19)
+    with SessionLocal() as db:
+        run = Activity(user_id=me["id"], source="whoop", source_id="w-run", sport="run", day=t, start=start, duration_s=1800, name="Joggen")
+        db.add(run)
+        db.flush()
+        pts = [(52.5 + k * 0.001, 13.4) for k in range(40)]
+        db.add(Activity(user_id=me["id"], source="health_connect", source_id="hc-run", sport="run", day=t, start=start, duration_s=1800,
+                        polyline=encode(pts), duplicate_of=run.id))
+        db.commit()
+    td = client.get("/api/os/today", headers=headers).json()
+    assert td["latest"]["name"] == "Joggen" and td["latest"]["route"]
+    assert td["body_battery"]["estimated"] and td["body_battery"]["series"][-1]["value"]
+    h = client.get("/api/os/health", headers=headers).json()
+    assert h["body_battery"]["estimated"]

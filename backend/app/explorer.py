@@ -72,15 +72,23 @@ def _simplify(pts: list[tuple[float, float]], max_points: int = 400) -> list[tup
 
 def _load(db: Session, user: User) -> list[dict]:
     """Alle Aktivitäten mit Strecke, dekodiert und mit Kacheln – zwischengespeichert, bis sich etwas ändert."""
+    # Auch Strecken aus Doppelungen: liefert z. B. WHOOP die Einheit ohne Strecke und Health Connect oder Strava mit,
+    # zählt die Strecke der Doppelung für die Haupteinheit.
     sig = db.execute(select(func.count(), func.max(Activity.id), func.sum(func.length(Activity.polyline))).where(
-        Activity.user_id == user.id, Activity.polyline.isnot(None), Activity.duplicate_of.is_(None))).one()
+        Activity.user_id == user.id, Activity.polyline.isnot(None))).one()
     key = (user.id, tuple(sig))
     with _lock:
         hit = _cache.get(user.id)
         if hit and hit[0] == key:
             return hit[1]
-    rows = db.execute(select(Activity.id, Activity.sport, Activity.day, Activity.name, Activity.distance_m, Activity.polyline).where(
-        Activity.user_id == user.id, Activity.polyline.isnot(None), Activity.duplicate_of.is_(None)).order_by(Activity.start)).all()
+    raw = db.execute(select(Activity.id, Activity.duplicate_of, Activity.sport, Activity.day, Activity.name, Activity.distance_m, Activity.polyline).where(
+        Activity.user_id == user.id, Activity.polyline.isnot(None)).order_by(Activity.start, Activity.duplicate_of.isnot(None))).all()
+    best: dict[int, tuple] = {}
+    for aid, dup, sport, day, name, dist, poly in raw:
+        pid = dup or aid
+        if pid not in best or (best[pid][0] != pid and aid == pid):
+            best[pid] = (aid, sport, day, name, dist, poly)
+    rows = sorted(((pid, *v[1:]) for pid, v in best.items()), key=lambda r: (r[2], r[0]))
     acts = []
     for aid, sport, day, name, dist, poly in rows:
         try:

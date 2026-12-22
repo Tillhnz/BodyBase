@@ -89,6 +89,18 @@ def _load_curve(ctx, t: date, days: int):
     return out
 
 
+def _latest_route(db, user):
+    """Neueste Einheit (ohne Krafttraining) mit ihrer Strecke. Fehlt der Haupteinheit die Strecke (z. B. von WHOOP),
+    zählt die einer Doppelung (Health Connect, Strava, Datei). Ergebnis: (Einheit, Polyline oder None)."""
+    a = db.scalars(select(Activity).where(Activity.user_id == user.id, Activity.duplicate_of.is_(None),
+                                          Activity.sport.notin_(["strength", "yoga", "pilates", "meditation"]))
+                   .order_by(Activity.start.desc()).limit(1)).first()
+    if a is None:
+        return None, None
+    poly = a.polyline or db.scalar(select(Activity.polyline).where(Activity.duplicate_of == a.id, Activity.polyline.isnot(None)).limit(1))
+    return a, poly
+
+
 def _activity_row(a: Activity) -> dict:
     return {"id": a.id, "name": a.name or SPORTS.get(a.sport, a.sport), "sport": a.sport, "sport_label": SPORTS.get(a.sport, a.sport),
             "day": a.day.isoformat(), "start": a.start.isoformat() + "Z", "minutes": round((a.moving_s or a.duration_s or 0) / 60),
@@ -177,8 +189,7 @@ def screen_today(db: Session, user: User) -> dict:
     for a in acts:
         if a.day >= week_start:
             per_sport[SPORTS.get(a.sport, a.sport)] += (a.distance_m or 0) / 1000
-    latest = db.scalars(select(Activity).where(Activity.user_id == user.id, Activity.duplicate_of.is_(None), Activity.polyline.isnot(None))
-                        .order_by(Activity.start.desc()).limit(1)).first()
+    latest, latest_route = _latest_route(db, user)
     last_any = acts[-1] if acts else None
     weight = _series(db, user, "weight", 90)
     race = _next_race(db, user, t)
@@ -191,16 +202,56 @@ def screen_today(db: Session, user: User) -> dict:
         "readiness": {"value": r, "history": [{"day": x["day"], "value": x["readiness"]} for x in sc.get("history", [])],
                       "drivers": drivers, "parts": (rd or {}).get("parts", []), "baseline_days": 60},
         "week": {"days": days, "minutes": this_min, "prev_minutes": prev_min, "km": {k: round(v, 1) for k, v in per_sport.items() if v}},
-        "latest": ({**_activity_row(latest), "route": _trim_polyline(latest.polyline)} if latest else None),
+        "latest": ({**_activity_row(latest), "route": _trim_polyline(latest_route) if latest_route else None,
+                    "sources": sorted({providers.name_of(x) for x in db.scalars(select(Activity.source).where(
+                        (Activity.id == latest.id) | (Activity.duplicate_of == latest.id)))})} if latest else None),
         "last_activity": _activity_row(last_any) if last_any else None,
         "load": {"curve": load, "acwr": sc.get("load", {}).get("acwr"), "today": sc.get("load", {}).get("value"),
                  "target": sc.get("load", {}).get("target")},
         "weight": {"series": weight, "source": _src(db, user, "weight"), "goal": ((user.prefs or {}).get("goals") or {}).get("weight")} if weight else None,
         "race": ({**_race_out(race, t), "before": _race_out(sooner, t) if sooner else None} if race else None),
         "sleep_need": ctx.need(t + timedelta(days=1))["need"],
+        "body_battery": body_battery(db, user, 14),
         "sources": {"hrv": _src(db, user, "hrv"), "resting_hr": _src(db, user, "resting_hr"),
                     "sleep": providers.name_of(night.source) if night else None},
     }
+
+
+# ---------------------------------------------------------------- Körperbatterie
+
+def body_battery(db: Session, user: User, days: int = 21) -> dict | None:
+    """Body Battery von Garmin, sonst eine eigene Schätzung im selben Sinn (0–100):
+    morgens geladen nach Bereitschaft (HRV, Ruhepuls, Schlaf, Belastung), tagsüber entladen um etwa 3 Punkte je wache
+    Stunde plus die Trainingslast. Heute zählt die Entladung nur bis jetzt."""
+    garmin = _series(db, user, "body_battery", days)
+    if garmin:
+        return {"series": garmin, "now": garmin[-1]["value"], "source": _src(db, user, "body_battery"), "estimated": False}
+    from . import scores
+    t = today()
+    ctx = scores.Context(db, user, t - timedelta(days=days + 70), t)
+    zone = tz()
+    now = datetime.now(zone)
+    out, current = [], None
+    for i in range(days - 1, -1, -1):
+        d = t - timedelta(days=i)
+        r = ctx.readiness(d)
+        if not r:
+            out.append({"day": d.isoformat(), "value": None})
+            continue
+        high = 15 + 0.85 * r["value"]
+        night = ctx.nights.get(d)
+        wake = night.end.replace(tzinfo=timezone.utc).astimezone(zone) if night and night.end else datetime.combine(d, time(7), zone)
+        awake_h = 16.0
+        if d == t:
+            awake_h = max(0.0, min(16.0, (now - wake).total_seconds() / 3600))
+        drain = awake_h * 3.0 + ctx.load(d)["training"] * 0.25
+        low = max(5.0, high - drain)
+        out.append({"day": d.isoformat(), "value": round(high), "low": round(low)})
+        if d == t:
+            current = round(low)
+    if all(p["value"] is None for p in out):
+        return None
+    return {"series": out, "now": current, "source": "BodyBase (geschätzt)", "estimated": True}
 
 
 # ---------------------------------------------------------------- Gesundheit
@@ -224,7 +275,7 @@ def screen_health(db: Session, user: User) -> dict:
     skin = _series(db, user, "skin_temp_dev", 28)
     spo2 = _series(db, user, "spo2", 28)
     stress = _series(db, user, "stress", 28)
-    battery = _series(db, user, "body_battery", 28)
+    battery = body_battery(db, user)
     vo2 = _series(db, user, "vo2max", 365)
     bf = _series(db, user, "body_fat", 180)
     weight = _series(db, user, "weight", 180)
@@ -268,7 +319,7 @@ def screen_health(db: Session, user: User) -> dict:
         "respiratory_rate": {"series": resp, "source": _src(db, user, "respiratory_rate")} if resp else None,
         "skin_temp": {"series": skin, "source": _src(db, user, "skin_temp_dev")} if skin else None,
         "stress": {"series": stress, "source": _src(db, user, "stress")} if stress else None,
-        "body_battery": {"series": battery, "source": _src(db, user, "body_battery")} if battery else None,
+        "body_battery": battery,
         "spo2": {"series": spo2, "source": _src(db, user, "spo2")} if spo2 else None,
         "vo2max": {"value": vo2[-1]["value"], "series": vo2, "fitness_age": fit_age, "source": _src(db, user, "vo2max")} if vo2 else None,
         "body": {"weight": weight, "body_fat": bf, "source": _src(db, user, "weight")} if weight or bf else None,

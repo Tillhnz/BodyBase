@@ -53,8 +53,9 @@ export default function Today() {
         </Card>
 
         {d.latest && (
-          <Card title="Letzte Strecke" tag={d.latest.sport_label} span={1} rows={2} source={d.latest.source} to={`/activities/${d.latest.id}`}>
-            <RouteLine polyline={d.latest.route} height={190} />
+          <Card title="Letzte Einheit" tag={d.latest.sport_label} span={1} rows={d.latest.route ? 2 : 1} source={(d.latest.sources || [d.latest.source]).join(" · ")}
+            to={`/activities/${d.latest.id}`}>
+            {d.latest.route && <RouteLine polyline={d.latest.route} height={190} />}
             <div className="os-act-title">{d.latest.name}</div>
             <div className="os-kv">
               {d.latest.km != null && <span><b>{fmtNum(d.latest.km, 1)}</b> km</span>}
@@ -62,7 +63,8 @@ export default function Today() {
               {d.latest.avg_hr && <span><b>{d.latest.avg_hr}</b> bpm</span>}
               {d.latest.elevation ? <span><b>{d.latest.elevation}</b> hm</span> : null}
             </div>
-            <p className="os-note">{fmtDay(d.latest.day)} · Anfang und Ende um 500 m gekürzt</p>
+            <p className="os-note">{fmtDay(d.latest.day)} · {d.latest.route ? "Anfang und Ende um 500 m gekürzt"
+              : "ohne GPS-Strecke – die kommt nur mit, wenn eine Quelle sie aufzeichnet (Handy oder Uhr über Health Connect, Strava, GPX)"}</p>
           </Card>
         )}
 
@@ -102,6 +104,14 @@ export default function Today() {
               sub={d.weight.series.length > 7 ? `${signed(d.weight.series.at(-1).value - d.weight.series[0].value, 1)} kg seit ${fmtDay(d.weight.series[0].day)}` : null} />
             <OsLine height={80} xLabels={false} base={d.weight.goal || undefined} format={(v) => `${fmtNum(v, 1)} kg`}
               series={[{ key: "w", label: "Gewicht", color: "var(--c-body)", data: d.weight.series }]} />
+          </Card>
+        )}
+
+        {d.body_battery && (
+          <Card title="Körperbatterie" tag={d.body_battery.estimated ? "geschätzt" : "Garmin"} source={d.body_battery.source} to="/health"
+            foot={d.body_battery.estimated ? "geladen nach Bereitschaft, entladen durch Tag und Training" : null}>
+            <Big value={d.body_battery.now ?? d.body_battery.series.filter((p) => p.value != null).at(-1)?.value} unit="/ 100"
+              sub={d.body_battery.estimated && d.body_battery.series.at(-1)?.value != null ? `morgens ${d.body_battery.series.at(-1).value}` : null} />
           </Card>
         )}
 

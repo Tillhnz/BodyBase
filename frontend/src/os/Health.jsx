@@ -83,9 +83,12 @@ export default function OsHealth() {
         )}
 
         {d.body_battery && (
-          <Card title="Körperbatterie" tag="täglich" source={d.body_battery.source} to="/metric/body_battery">
-            <Big value={d.body_battery.series.at(-1).value} unit="%" />
-            <DotStrip data={d.body_battery.series.slice(-21)} color="var(--c-recovery)" format={(v) => `${Math.round(v)} %`} />
+          <Card title="Körperbatterie" tag={d.body_battery.estimated ? "geschätzt" : "täglich"} source={d.body_battery.source}
+            to={d.body_battery.estimated ? undefined : "/metric/body_battery"}
+            foot={d.body_battery.estimated ? "aus HRV, Ruhepuls, Schlaf und Belastung" : null}>
+            <Big value={d.body_battery.now ?? d.body_battery.series.at(-1).value} sub={d.body_battery.estimated ? "jetzt · Punkte: morgens geladen" : null} />
+            <DotStrip data={d.body_battery.series.slice(-21)} color="var(--c-recovery)"
+              format={(v) => (d.body_battery.estimated ? `morgens ${Math.round(v)}` : `${Math.round(v)}`)} />
           </Card>
         )}
 
