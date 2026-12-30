@@ -8,10 +8,28 @@ import { Segmented } from "./ui.jsx";
 const Body3D = lazy(() => import("./Body3D.jsx"));
 const MODES = [{ value: "muscle", label: "Muskelanteil" }, { value: "fat", label: "Fettanteil" }, { value: "change", label: "Veränderung" }];
 const LEGEND = {
-  muscle: "Je kräftiger die Farbe, desto höher der Muskelanteil im Segment.",
-  fat: "Je kräftiger die Farbe, desto höher der Fettanteil im Segment.",
-  change: "Grün: Muskelmasse gestiegen, rot: gesunken (im gewählten Zeitraum).",
+  muscle: ["Muskelanteil", "niedrigster", "höchster Anteil"],
+  fat: ["Fettanteil", "niedrigster", "höchster Anteil"],
+  change: ["Muskelmasse", "gesunken", "gestiegen"],
 };
+
+function cssVar(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return /^#[0-9a-f]{6}$/i.test(v) ? v : fallback;
+}
+function mix(a, b, t) {
+  const p = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+}
+/** Farbskala wie im 3D-Modell: Muskeln in der Akzentfarbe des Stils, Fett warm, Veränderung rot bis grün. */
+function scale(mode) {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark";
+  const toward = dark ? "#2a3240" : "#ffffff";
+  if (mode === "change") return [cssVar("--signal", "#ff5d6c"), cssVar("--good", "#4ee39a")];
+  const hi = cssVar(mode === "fat" ? "--c-metabolic" : "--accent", mode === "fat" ? "#ff8a3d" : "#2E6BFF");
+  return [mix(hi, toward, 0.8), hi];
+}
 const OPEN_KEY = "bodybase-segments-open";
 const RANGES = [{ value: 30, label: "1 M" }, { value: 90, label: "3 M" }, { value: 180, label: "6 M" }, { value: 365, label: "1 J" }];
 
@@ -30,12 +48,19 @@ export default function Segments() {
   const [mode, setMode] = useState("muscle");
   const narrow = typeof window !== "undefined" && window.matchMedia?.("(max-width: 800px)").matches;
   const [values3d, setValues3d] = useState(null);
+  const [range, setRange] = useState(null);
+  const [, setLookTick] = useState(0);
+  useEffect(() => {
+    const f = () => setLookTick((x) => x + 1);
+    window.addEventListener("themechange", f);
+    return () => window.removeEventListener("themechange", f);
+  }, []);
   const [open, setOpen] = useState(() => { try { return localStorage.getItem(OPEN_KEY) === "1"; } catch { return false; } });
   const toggle = () => setOpen((o) => { try { localStorage.setItem(OPEN_KEY, o ? "0" : "1"); } catch { /* privat */ } return !o; });
   useEffect(() => { api.get(`/body-segments?days=${days}`).then(setData).catch(() => setData({ has_data: false })); }, [days]);
   useEffect(() => {
     if (!data?.has_data || !open) return;
-    import("./Body3D.jsx").then((m) => setValues3d(m.segmentValues(data.segments, mode))).catch(() => {});
+    import("./Body3D.jsx").then((m) => { const r = m.segmentValues(data.segments, mode); setValues3d(r.values); setRange(r.range); }).catch(() => {});
   }, [data, mode, open]);
   if (!data) return null;
   if (!data.has_data) {
@@ -62,17 +87,31 @@ export default function Segments() {
   }
 
   const lastDay = data.segments[0]?.muscle?.last_day || data.segments[0]?.fat?.last_day;
+  const maxKg = Math.max(...data.regions.map((r) => (r.muscle_kg || 0) + (r.fat_kg || 0)), 1);
   const compact = (
     <div className="seg-compact">
-      {data.regions.map((r) => (
-        <div key={r.region} className="seg-row">
-          <strong>{r.region}</strong>
-          <span><small>Muskeln</small>{fmtNum(r.muscle_kg, 1)} kg <Change v={r.change_kg} /></span>
-          <span><small>Fett</small>{r.fat_kg != null ? <>{fmtNum(r.fat_kg, 1)} kg <Change v={r.fat_change_kg} invert /></> : "–"}</span>
-        </div>
-      ))}
+      <div className="seg-key"><span><i className="mus" />Muskeln</span><span><i className="fat" />Fett</span><span className="muted">Balkenlänge = Masse des Bereichs</span></div>
+      {data.regions.map((r) => {
+        const fatPct = r.fat_kg != null && r.muscle_kg ? Math.round((r.fat_kg / (r.fat_kg + r.muscle_kg)) * 100) : null;
+        return (
+          <div key={r.region} className="seg-row2">
+            <strong>{r.region}</strong>
+            <div className="seg-bar" style={{ width: `${(((r.muscle_kg || 0) + (r.fat_kg || 0)) / maxKg) * 100}%` }}
+              title={`${fmtNum(r.muscle_kg, 1)} kg Muskeln${r.fat_kg != null ? `, ${fmtNum(r.fat_kg, 1)} kg Fett` : ""}`}>
+              <i className="mus" style={{ flexGrow: r.muscle_kg || 0 }} />
+              {r.fat_kg != null && <i className="fat" style={{ flexGrow: r.fat_kg }} />}
+            </div>
+            <span className="seg-nums">
+              <span>{fmtNum(r.muscle_kg, 1)} kg <Change v={r.change_kg} /></span>
+              {r.fat_kg != null && <span className="muted">{fmtNum(r.fat_kg, 1)} kg Fett{fatPct != null ? ` · ${fatPct} %` : ""} <Change v={r.fat_change_kg} invert /></span>}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
+  const [cLo, cHi] = scale(mode);
+  const fmtR = (v) => (range?.unit === "kg" ? `${v > 0 ? "+" : ""}${fmtNum(v, 1)} kg` : `${fmtNum(v, 0)} %`);
 
   return (
     <section className={`panel cat-body segments${open ? " open" : ""}`}>
@@ -93,7 +132,13 @@ export default function Segments() {
           <Suspense fallback={<p className="muted small">Lade 3D-Modell …</p>}>
             <Body3D values={values3d} mode={mode} height={narrow ? 260 : 380} />
           </Suspense>
-          <p className="tiny muted" style={{ textAlign: "center", margin: 0 }}>{LEGEND[mode]}</p>
+          {range && (
+            <div className="seg-scale" aria-label={`${LEGEND[mode][0]} von ${fmtR(range.min)} bis ${fmtR(range.max)}`}>
+              <span>{LEGEND[mode][1]}<b>{fmtR(range.min)}</b></span>
+              <i style={{ background: mode === "change" ? `linear-gradient(90deg, ${cLo}, var(--line-2) 50%, ${cHi})` : `linear-gradient(90deg, ${cLo}, ${cHi})` }} />
+              <span className="r">{LEGEND[mode][2]}<b>{fmtR(range.max)}</b></span>
+            </div>
+          )}
         </div>
         <div className="region-grid">
         {data.regions.map((r) => (

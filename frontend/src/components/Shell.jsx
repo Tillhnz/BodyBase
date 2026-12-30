@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { morningDiaryEnabled } from "../habits/Diary.jsx";
 import { api } from "../api.js";
 import { startRefresh, useRefreshState } from "../refresh.js";
 import { StyleSwitcher } from "../os/Look.jsx";
@@ -36,16 +37,25 @@ export const NAV = [
   { to: "/sources", label: "Quellen", icon: I.sources },
 ];
 export const MORE = [
-  { to: "/overview", label: "Kennzahlen", icon: I.analysis },
   { to: "/activities", label: "Aktivitäten", icon: I.activities },
   { to: "/strength", label: "Kraft", icon: I.strength },
   { to: "/sleep", label: "Schlaf", icon: I.sleep },
+  { to: "/habits?ansicht=tagebuch", label: "Tagebuch", icon: "M6 3 H18 V21 H6 Z M9 7 H15 M9 11 H15 M9 15 H13" },
   { to: "/habits", label: "Gewohnheiten", icon: I.habits },
   { to: "/heatmap", label: "Heatmap", icon: I.heatmap },
   { to: "/analysis", label: "Analyse", icon: "M12 3 A9 9 0 1 0 21 12 H12 Z M15 3.5 A9 9 0 0 1 20.5 9 H15 Z" },
   { to: "/trends", label: "Trends", icon: I.trends },
   { to: "/settings", label: "Einstellungen", icon: I.settings },
 ];
+
+/** Aktiv-Zustand mit Blick auf ?ansicht=…, damit Tagebuch und Gewohnheiten nicht beide leuchten. */
+function onFor(n, loc) {
+  const [path, q] = n.to.split("?");
+  let on = n.end ? loc.pathname === path : loc.pathname.startsWith(path);
+  if (q) on = on && loc.search.includes(q);
+  else if (on && [...NAV, ...MORE].some((m) => m !== n && m.to.startsWith(`${path}?`) && loc.search.includes(m.to.split("?")[1]))) on = false;
+  return on;
+}
 
 function Icon({ d }) {
   return <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden="true" focusable="false"><path d={d} /></svg>;
@@ -59,21 +69,33 @@ function initials(user) {
 
 /** Rahmen: schmale Symbolleiste links am Computer, Tableiste unten auf dem Handy, Stilwahl oben rechts. */
 export default function Shell({ user, onLogout, children }) {
-  const { pathname } = useLocation();
+  const loc = useLocation();
+  const { pathname } = loc;
   const [ver, setVer] = useState(null);
   const [more, setMore] = useState(false);
+  const navigate = useNavigate();
   useEffect(() => {
     api.get("/version").then(setVer).catch(() => {});
     startRefresh();
-  }, []);
+    // Morgens (4–12 Uhr) beim ersten Öffnen des Tages zuerst Tagebuch und Gewohnheiten
+    try {
+      const now = new Date();
+      const key = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      if (window.location.pathname === "/" && now.getHours() >= 4 && now.getHours() < 12 && morningDiaryEnabled()
+        && localStorage.getItem("bodybase-morning-shown") !== key) {
+        localStorage.setItem("bodybase-morning-shown", key);
+        navigate("/habits?ansicht=tagebuch", { replace: true });
+      }
+    } catch { /* privater Modus */ }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setMore(false);
     const all = [...NAV, ...MORE];
-    const hit = [...all].reverse().find((n) => (n.end ? pathname === n.to : pathname.startsWith(n.to)));
+    const hit = [...all].reverse().find((n) => onFor(n, loc));
     const extra = pathname.startsWith("/admin") ? "Administration" : pathname.startsWith("/metric") ? "Messgröße" : pathname.startsWith("/battery") ? "Körperbatterie" : null;
     document.title = extra ? `${extra} · BodyBase` : hit ? `${hit.label} · BodyBase` : "BodyBase";
-  }, [pathname]);
-  const inMore = MORE.some((n) => pathname.startsWith(n.to)) || ["/nutrition", "/brain", "/sources", "/admin", "/metric"].some((p) => pathname.startsWith(p));
+  }, [pathname, loc.search]); // eslint-disable-line react-hooks/exhaustive-deps
+  const inMore = MORE.some((n) => onFor(n, loc)) || ["/nutrition", "/brain", "/sources", "/admin", "/metric"].some((p) => pathname.startsWith(p));
   return (
     <div className="os-shell">
       <a className="skip-link" href="#inhalt">Zum Inhalt springen</a>
@@ -86,7 +108,7 @@ export default function Shell({ user, onLogout, children }) {
           ))}
           <span className="os-rail-sep" aria-hidden="true" />
           {MORE.filter((n) => n.to !== "/settings").map((n) => (
-            <NavLink key={n.to} to={n.to} className="os-rail-item small" aria-label={n.label} data-tip={n.label}><Icon d={n.icon} /></NavLink>
+            <NavLink key={n.to} to={n.to} className={() => `os-rail-item small${onFor(n, loc) ? " active" : ""}`} aria-label={n.label} data-tip={n.label}><Icon d={n.icon} /></NavLink>
           ))}
         </nav>
         <div className="os-rail-foot">
@@ -119,7 +141,7 @@ export default function Shell({ user, onLogout, children }) {
             <div className="os-sheet-grip" aria-hidden="true" />
             <div className="os-sheet-grid">
               {[...NAV.filter((n) => !n.tab), ...MORE].map((n) => (
-                <NavLink key={n.to} to={n.to} className="os-sheet-item"><Icon d={n.icon} /><span>{n.label}</span></NavLink>
+                <NavLink key={n.to} to={n.to} className={() => `os-sheet-item${onFor(n, loc) ? " active" : ""}`}><Icon d={n.icon} /><span>{n.label}</span></NavLink>
               ))}
               {user.is_admin && <NavLink to="/admin" className="os-sheet-item"><Icon d="M12 3 L20 6 V12 C20 16.5 16.5 20 12 21 C7.5 20 4 16.5 4 12 V6 Z" /><span>Admin</span></NavLink>}
             </div>

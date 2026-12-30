@@ -3,8 +3,9 @@ import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api.js";
 import { fmtDay, fmtMinutes, fmtNum } from "../fmt.js";
 import { useDataVersion } from "../refresh.js";
-import { EmptyState, useAsync } from "../components/ui.jsx";
+import { EmptyState, Modal, useAsync } from "../components/ui.jsx";
 import { HabitRow } from "../habits/HabitsToday.jsx";
+import BodyLoadPanel, { BodyLoadMini } from "../components/BodyLoad.jsx";
 import { Big, Card, Grid, OsLoading, Ring, Row, Screen, signed } from "./kit.jsx";
 import { DayCurve, OsBars, OsLine, RouteLine, SPORT_COLORS } from "./charts.jsx";
 
@@ -111,9 +112,10 @@ export default function Today() {
         {d.body_battery && (
           <Card title="Körperbatterie" tag={d.body_battery.estimated ? "geschätzt" : "Garmin"} source={d.body_battery.source} to="/battery">
             <Big value={d.body_battery.now ?? d.body_battery.series.filter((p) => p.value != null).at(-1)?.value} unit="/ 100"
-              sub={d.body_battery.estimated && d.body_battery.series.at(-1)?.value != null ? `morgens ${d.body_battery.series.at(-1).value}` : null} />
+              sub={d.body_battery.estimated && d.body_battery.series.at(-1)?.value != null
+                ? `morgens ${d.body_battery.series.at(-1).value}${d.body_battery.today?.forecast?.low != null ? ` · abends etwa ${d.body_battery.today.forecast.low}` : ""}` : null} />
             {d.body_battery.today
-              ? <Link to="/battery" className="os-chart-link" aria-label="Tagesverlauf öffnen"><DayCurve points={d.body_battery.today.points} events={d.body_battery.today.events} height={96} /></Link>
+              ? <Link to="/battery" className="os-chart-link" aria-label="Tagesverlauf öffnen"><DayCurve points={d.body_battery.today.points} forecast={d.body_battery.today.forecast?.points} events={[...d.body_battery.today.events, ...(d.body_battery.today.forecast?.planned || [])]} height={96} /></Link>
               : <OsLine height={80} xLabels={false} zero series={[{ key: "b", label: "Body Battery", color: "var(--c-recovery)", data: d.body_battery.series }]}
                 onPick={(day) => navigate(`/battery?day=${day}`)} />}
           </Card>
@@ -123,6 +125,7 @@ export default function Today() {
           <Big value={d.sleep_need} format={(v) => fmtMinutes(v)} />
         </Card>
 
+        <BodyLoadCard />
         <HabitsCard />
         <CoachCard />
       </Grid>
@@ -164,5 +167,25 @@ function CoachCard() {
       </ul>
       {items.length > 3 && <button className="link small" onClick={() => setAll((a) => !a)}>{all ? "Weniger" : `Alle ${items.length} zeigen`}</button>}
     </Card>
+  );
+}
+
+/** Kleine Körperkarte: welche Muskeln in den letzten 7 Tagen gearbeitet haben. Antippen öffnet die große Karte mit Filtern. */
+function BodyLoadCard() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Card title="Körperkarte" tag="7 Tage" className="os-bodyload" foot="antippen für Zeitraum und Sportarten">
+        <button type="button" className="os-tile-btn" onClick={() => setOpen(true)} aria-label="Körperkarte groß öffnen">
+          <BodyLoadMini days={7} />
+        </button>
+      </Card>
+      {open && (
+        <Modal title="Beanspruchte Körperregionen" wide onClose={() => setOpen(false)}>
+          <BodyLoadPanel bare />
+          <div className="actions"><button className="btn" onClick={() => setOpen(false)}>Schließen</button></div>
+        </Modal>
+      )}
+    </>
   );
 }

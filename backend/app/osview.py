@@ -224,15 +224,71 @@ def screen_today(db: Session, user: User) -> dict:
 
 # ---------------------------------------------------------------- Körperbatterie
 
-BB_DRAIN_H = 3.0      # Punkte je wache Stunde
+BB_DRAIN_H = 2.2      # Punkte je wache Stunde
 BB_CHARGE_H = 7.0     # Punkte je Stunde Schlaf, bis zur Morgenladung
-BB_TRAIN = 0.25       # Punkte je Trainingslast-Punkt (TRIMP)
+BB_TRAIN = 0.2       # Punkte je Trainingslast-Punkt (TRIMP)
 
 
-def _bb_day(ctx, d: date, zone, now: datetime, prev: float | None) -> dict | None:
-    """Ein Tag der geschätzten Körperbatterie im 10-Minuten-Raster.
+def _hm(m: float) -> str:
+    m = int(round(m)) % 1440
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def _median(xs):
+    xs = sorted(xs)
+    return xs[len(xs) // 2] if xs else None
+
+
+def _bb_habits(ctx, d: date, zone) -> dict:
+    """Übliche Zeiten aus den letzten zwei Wochen: Zubettgehen, Aufwachen (Minuten ab Mitternacht) und Trainingsbeginn."""
+    def loc(x):
+        return x.replace(tzinfo=timezone.utc).astimezone(zone)
+    beds, wakes, trains = [], [], []
+    for i in range(1, 15):
+        n = ctx.nights.get(d - timedelta(days=i))
+        if n and n.start and n.end:
+            s, e = loc(n.start), loc(n.end)
+            beds.append(((s.hour * 60 + s.minute) - 18 * 60) % 1440 + 18 * 60)
+            wakes.append(e.hour * 60 + e.minute)
+    for i in range(1, 31):
+        for a in ctx.acts.get(d - timedelta(days=i), []):
+            st = loc(a.start)
+            trains.append(st.hour * 60 + st.minute)
+    return {"bed": _median(beds) or 23 * 60, "wake": _median(wakes) or 7 * 60, "train": _median(trains) or 18 * 60}
+
+
+def _plan_drain(ctx, sess) -> float:
+    from types import SimpleNamespace
+    fake = SimpleNamespace(duration_s=(sess.minutes or 60) * 60, moving_s=None, avg_hr=None, sport=sess.sport)
+    return ctx.activity_load(fake) * BB_TRAIN
+
+
+def _simulate(v: float, m0: int, m1: int, bed: float, blocks: list, cap: float = 100.0):
+    """Verlauf von Minute m0 bis m1 im 10-Minuten-Raster: wach −BB_DRAIN_H je Stunde, Einheiten ziehen während ihrer Dauer ab,
+    ab dem Zubettgehen +BB_CHARGE_H je Stunde bis höchstens cap."""
+    pts = []
+    m = m0
+    while m <= m1:
+        pts.append([int(m), round(v, 1)])
+        nxt = m + 10
+        if m >= bed:
+            v = min(cap, v + BB_CHARGE_H / 6)
+        else:
+            v -= BB_DRAIN_H / 6
+            for st, en, drain in blocks:
+                ov = max(0, min(nxt, en) - max(m, st))
+                if ov:
+                    v -= drain * ov / max(10, en - st)
+            v = max(5.0, v)
+        m = nxt
+    return pts
+
+
+def _bb_day(ctx, d: date, zone, now: datetime, prev: float | None, plans: list | None = None) -> dict | None:
+    """Ein Tag der geschätzten Körperbatterie im 10-Minuten-Raster mit Aufschlüsselung.
     Nachts lädt sie bis zum Aufwachen auf den Morgenwert (aus der Bereitschaft), tagsüber entlädt sie gleichmäßig,
-    Training zieht zusätzlich während der Einheit ab, nach dem Zubettgehen lädt sie wieder."""
+    Training zieht zusätzlich während der Einheit ab, nach dem Zubettgehen lädt sie wieder.
+    Für heute gibt es zusätzlich eine Prognose bis Mitternacht mit den geplanten Einheiten aus dem Trainingsplan."""
     r = ctx.readiness(d)
     if not r:
         return None
@@ -240,33 +296,36 @@ def _bb_day(ctx, d: date, zone, now: datetime, prev: float | None) -> dict | Non
 
     def loc(x):
         return x.replace(tzinfo=timezone.utc).astimezone(zone)
+
+    def mins(x):
+        return (x - day0).total_seconds() / 60
     day0 = datetime.combine(d, time(0), zone)
+    hab = _bb_habits(ctx, d, zone)
     night = ctx.nights.get(d)
     if night and night.end and night.start:
         sleep_start, wake = loc(night.start), loc(night.end)
     else:
-        wake = datetime.combine(d, time(7), zone)
+        wake = day0 + timedelta(minutes=hab["wake"])
         sleep_start = wake - timedelta(hours=7, minutes=30)
     nxt = ctx.nights.get(d + timedelta(days=1))
-    bed = loc(nxt.start) if nxt and nxt.start else datetime.combine(d, time(23), zone)
+    is_today = d == now.date()
+    bed_known = bool(nxt and nxt.start)
+    bed = loc(nxt.start) if bed_known else day0 + timedelta(minutes=hab["bed"])
     if bed <= wake:
         bed = wake + timedelta(hours=16)
     start = prev if prev is not None else max(5.0, high - 45)
     acts = []
-    for a in ctx.acts.get(d, []):
+    for a in sorted(ctx.acts.get(d, []), key=lambda x: x.start):
         st = loc(a.start)
         dur = max(60, a.duration_s or a.moving_s or 0)
         acts.append((st, st + timedelta(seconds=dur), ctx.activity_load(a) * BB_TRAIN, a))
-    end = min(now, day0 + timedelta(days=1)) if d == now.date() else day0 + timedelta(days=1)
+    end = min(now, day0 + timedelta(days=1)) if is_today else day0 + timedelta(days=1)
     pts, low, v_bed = [], None, None
     m = day0
     while m <= end:
         if m < wake:
             s0 = max(day0, sleep_start)
-            if m <= s0:
-                v = start
-            else:
-                v = start + (high - start) * ((m - s0) / (wake - s0) if wake > s0 else 1)
+            v = start if m <= s0 else start + (high - start) * ((m - s0) / (wake - s0) if wake > s0 else 1)
         elif m <= bed:
             v = high - (m - wake).total_seconds() / 3600 * BB_DRAIN_H
             for st, en, drain, _ in acts:
@@ -279,22 +338,100 @@ def _bb_day(ctx, d: date, zone, now: datetime, prev: float | None) -> dict | Non
             v_bed = v
         else:
             v = min(100.0, (v_bed if v_bed is not None else start) + (m - bed).total_seconds() / 3600 * BB_CHARGE_H)
-        pts.append([int((m - day0).total_seconds() // 60), round(v, 1)])
+        pts.append([int(mins(m)), round(v, 1)])
         m += timedelta(minutes=10)
     if not pts:
         return None
-    events = [{"minute": int((wake - day0).total_seconds() // 60), "label": "aufgewacht", "kind": "wake"}] if day0 <= wake <= end else []
+
+    # Aufschlüsselung: was hinzugekommen ist und was abgezogen hat
+    breakdown = []
+    if wake <= end:
+        breakdown.append({"kind": "sleep", "label": "Schlaf", "from": _hm(mins(sleep_start)), "to": _hm(mins(wake)),
+                          "start": max(0, int(mins(sleep_start))), "end": int(mins(wake)), "delta": round(high - start),
+                          "detail": f"geladen auf {round(high)} (Bereitschaft {r['value']})"})
+        awake_end = min(end, bed)
+        hours = max(0.0, (awake_end - wake).total_seconds() / 3600)
+        if hours > 0:
+            breakdown.append({"kind": "awake", "label": "Wach, Alltag", "from": _hm(mins(wake)), "to": _hm(mins(awake_end)),
+                              "start": int(mins(wake)), "end": int(mins(awake_end)), "delta": -round(hours * BB_DRAIN_H),
+                              "detail": f"{fmt_h(hours)} wach, je Stunde −{_num(BB_DRAIN_H, 0)}"})
+    events = [{"minute": int(mins(wake)), "label": "aufgewacht", "kind": "wake"}] if day0 <= wake <= end else []
     for st, en, drain, a in acts:
-        if st <= end:
-            events.append({"minute": int((st - day0).total_seconds() // 60), "label": a.name or SPORTS.get(a.sport, a.sport),
-                           "kind": "training", "drain": round(drain), "activity_id": a.id})
-    if day0 <= bed <= end:
-        events.append({"minute": int((bed - day0).total_seconds() // 60), "label": "Schlafen", "kind": "sleep"})
-    return {"day": d.isoformat(), "high": round(high), "low": round(low if low is not None else pts[-1][1]),
-            "end": pts[-1][1], "points": pts, "events": events, "readiness": r["value"]}
+        if st > end:
+            continue
+        label = a.name or SPORTS.get(a.sport, a.sport)
+        minutes = round((en - st).total_seconds() / 60)
+        breakdown.append({"kind": "training", "label": label, "sport": SPORTS.get(a.sport, a.sport), "from": _hm(mins(st)), "to": _hm(mins(en)),
+                          "start": int(mins(st)), "end": int(mins(en)), "delta": -round(drain), "activity_id": a.id,
+                          "detail": f"{minutes} min · Last {round(ctx.activity_load(a))}"})
+        events.append({"minute": int(mins(st)), "end": int(mins(en)), "label": label, "kind": "training", "drain": round(drain), "activity_id": a.id})
+    if bed_known and day0 <= bed <= end:
+        events.append({"minute": int(mins(bed)), "label": "Schlafen", "kind": "sleep"})
+        charge = pts[-1][1] - (v_bed or pts[-1][1])
+        breakdown.append({"kind": "sleep", "label": "Eingeschlafen", "from": _hm(mins(bed)), "to": _hm(mins(end)),
+                          "start": int(mins(bed)), "end": int(mins(end)), "delta": round(charge), "detail": "lädt über Nacht weiter"})
+    breakdown.sort(key=lambda x: x["start"])
+
+    out = {"day": d.isoformat(), "high": round(high), "low": round(low if low is not None else pts[-1][1]),
+           "end": pts[-1][1], "points": pts, "events": events, "readiness": r["value"], "breakdown": breakdown, "forecast": None}
+
+    # Prognose für den Rest von heute: üblicher Alltag, geplante Einheiten, übliche Schlafenszeit
+    if is_today and not bed_known:
+        done = {a.sport for _, _, _, a in acts}
+        m_now = int(mins(now)) // 10 * 10
+        blocks, planned = [], []
+        slot = max(hab["train"], m_now + 30)
+        for ps in plans or []:
+            if ps.sport in done:
+                continue
+            dur = ps.minutes or 60
+            drain = _plan_drain(ctx, ps)
+            blocks.append((slot, slot + dur, drain))
+            planned.append({"minute": slot, "end": slot + dur, "label": ps.title, "kind": "planned", "drain": round(drain),
+                            "sport": SPORTS.get(ps.sport, ps.sport), "minutes": dur, "from": _hm(slot), "to": _hm(slot + dur)})
+            slot += dur + 30
+        bed_m = max(hab["bed"], m_now + 10)
+        fpts = _simulate(pts[-1][1], m_now, 1440, bed_m, blocks)
+        out["forecast"] = {"points": fpts, "events": planned + ([{"minute": bed_m, "label": "Schlafen (üblich)", "kind": "sleep"}] if bed_m <= 1440 else []),
+                           "bed": _hm(bed_m), "end": fpts[-1][1], "planned": planned,
+                           "low": round(min(p[1] for p in fpts if p[0] <= bed_m)) if fpts else None}
+    return out
 
 
-def _bb_days(db, user, days: int, until: date | None = None):
+def fmt_h(hours: float) -> str:
+    return f"{int(hours)}:{int(round((hours % 1) * 60)):02d} h"
+
+
+def _bb_tomorrow(ctx, d: date, zone, start: float, plans: list) -> dict:
+    """Prognose für morgen: über Nacht laden bis zur üblichen Aufwachzeit (höchstens bis zum Morgenwert, den die Bereitschaft
+    der letzten Woche im Schnitt ergibt), dann Alltag und die geplanten Einheiten."""
+    hab = _bb_habits(ctx, d, zone)
+    rs = [x["value"] for i in range(7) if (x := ctx.readiness(d - timedelta(days=1 + i)))]
+    cap = 15 + 0.85 * (sum(rs) / len(rs) if rs else 60)
+    bed_prev = max(0, hab["bed"] - 1440)  # nach Mitternacht ins Bett?
+    wake = hab["wake"]
+    sleep_h = max(0.0, (wake - bed_prev) / 60)
+    high = min(cap, start + BB_CHARGE_H * sleep_h)
+    pre = _simulate(start, 0, wake, -1, [], cap=high)  # nachts nur laden
+    blocks, planned = [], []
+    slot = hab["train"]
+    for ps in plans:
+        dur = ps.minutes or 60
+        drain = _plan_drain(ctx, ps)
+        blocks.append((slot, slot + dur, drain))
+        planned.append({"minute": slot, "end": slot + dur, "label": ps.title, "kind": "planned", "drain": round(drain),
+                        "sport": SPORTS.get(ps.sport, ps.sport), "minutes": dur, "from": _hm(slot), "to": _hm(slot + dur)})
+        slot += dur + 30
+    day_pts = _simulate(high, wake // 10 * 10 + 10, 1440, hab["bed"], blocks)
+    pts = pre + day_pts
+    awake = [p[1] for p in day_pts if p[0] <= hab["bed"]]
+    return {"day": d.isoformat(), "high": round(high), "low": round(min(awake)) if awake else round(high), "points": pts,
+            "events": [{"minute": wake, "label": "aufwachen (üblich)", "kind": "wake"}] + planned
+            + ([{"minute": hab["bed"], "label": "Schlafen (üblich)", "kind": "sleep"}] if hab["bed"] <= 1440 else []),
+            "planned": planned, "wake": _hm(wake), "bed": _hm(hab["bed"]), "cap": round(cap)}
+
+
+def _bb_days(db, user, days: int, until: date | None = None, plans: dict | None = None):
     from . import scores
     t = today()
     until = min(until or t, t)
@@ -305,10 +442,19 @@ def _bb_days(db, user, days: int, until: date | None = None):
     out, prev = [], None
     for i in range(days + 2, -1, -1):  # zwei Tage Vorlauf für den Startwert
         d = until - timedelta(days=i)
-        x = _bb_day(ctx, d, zone, now, prev)
+        x = _bb_day(ctx, d, zone, now, prev, (plans or {}).get(d))
         prev = x["end"] if x else None
         if d >= first:
-            out.append(x or {"day": d.isoformat(), "high": None, "low": None, "points": [], "events": []})
+            out.append(x or {"day": d.isoformat(), "high": None, "low": None, "points": [], "events": [], "breakdown": [], "forecast": None})
+    return out, ctx
+
+
+def _plans_for(db, user) -> dict:
+    t = today()
+    out: dict = {}
+    for ps in db.scalars(select(PlanSession).where(PlanSession.user_id == user.id, PlanSession.day >= t, PlanSession.day <= t + timedelta(days=1))
+                         .order_by(PlanSession.id)):
+        out.setdefault(ps.day, []).append(ps)
     return out
 
 
@@ -318,7 +464,7 @@ def body_battery(db: Session, user: User, days: int = 21) -> dict | None:
     garmin = _series(db, user, "body_battery", days)
     if garmin:
         return {"series": garmin, "now": garmin[-1]["value"], "source": _src(db, user, "body_battery"), "estimated": False, "today": None}
-    ds = _bb_days(db, user, days)
+    ds, _ = _bb_days(db, user, days, plans=_plans_for(db, user))
     if all(x["high"] is None for x in ds):
         return None
     last = ds[-1]
@@ -335,11 +481,12 @@ def screen_battery(db: Session, user: User, day: date | None = None, days: int =
         return {"date": "Körperbatterie · Garmin", "lead": f"Körperbatterie {round(garmin[-1]['value'])}.", "accent": "Gemessen von Garmin.",
                 "facts": [f"Schnitt {round(sum(p['value'] for p in garmin) / len(garmin))}", f"{len(garmin)} Tage"], "estimated": False,
                 "days": [{"day": p["day"], "high": round(p["value"]), "low": None} for p in garmin], "curve": None, "source": _src(db, user, "body_battery")}
-    ds = _bb_days(db, user, days)
+    plans = _plans_for(db, user)
+    ds, ctx = _bb_days(db, user, days, plans=plans)
     sel = day or t
     cur = next((x for x in ds if x["day"] == sel.isoformat()), None)
     if cur is None or not cur["points"]:
-        extra = _bb_days(db, user, 1, sel)
+        extra, _ = _bb_days(db, user, 1, sel)
         cur = extra[0] if extra and extra[0]["points"] else None
     have = [x for x in ds if x["high"] is not None]
     if not have:
@@ -353,9 +500,16 @@ def screen_battery(db: Session, user: User, day: date | None = None, days: int =
     else:
         lead, accent = "Körperbatterie", "noch ohne heutige Werte."
     avg_hi = round(sum(x["high"] for x in have) / len(have))
+    tomorrow = None
+    if last["points"]:
+        start = (last.get("forecast") or {}).get("end") or last["end"]
+        tomorrow = _bb_tomorrow(ctx, t + timedelta(days=1), tz(), start, plans.get(t + timedelta(days=1), []))
+    fc = last.get("forecast")
     return {"date": _date_line(t, "Körperbatterie · geschätzt"), "lead": lead, "accent": accent,
-            "facts": [f for f in [f"morgens {last['high']}" if last["high"] else "", f"Schnitt morgens {avg_hi}",
-                      f"Training heute −{sum(e.get('drain', 0) for e in last['events'])}" if any(e["kind"] == "training" for e in last["events"]) else ""] if f],
+            "facts": [f for f in [f"morgens {last['high']}" if last["high"] else "",
+                      f"heute Abend etwa {fc['low']}" if fc and fc.get("low") is not None else f"Schnitt morgens {avg_hi}",
+                      f"morgen früh etwa {tomorrow['high']}" if tomorrow else ""] if f],
+            "tomorrow": tomorrow,
             "estimated": True, "source": "BodyBase (geschätzt)",
             "days": [{"day": x["day"], "high": x["high"], "low": x["low"]} for x in ds], "curve": cur,
             "model": {"drain_h": BB_DRAIN_H, "charge_h": BB_CHARGE_H, "train": BB_TRAIN}}

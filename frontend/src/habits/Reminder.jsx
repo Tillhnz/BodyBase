@@ -23,7 +23,7 @@ export default function Reminder() {
   return (
     <section className="panel reminder-panel">
       <button type="button" className="reminder-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span>🔔 Abend-Erinnerung</span>
+        <span>Abend-Erinnerung</span>
         <span className="muted small">{c.enabled ? `täglich ${c.time} Uhr, wenn noch etwas offen ist` : "aus"} {open ? "▴" : "▾"}</span>
       </button>
       {open && (
@@ -40,6 +40,29 @@ export default function Reminder() {
           </div>
         </form>
       )}
+    </section>
+  );
+}
+
+/** Push mit dem Tagesscore, sobald die Nacht verarbeitet ist. */
+export function ScorePush() {
+  const [c, setC] = useState(null);
+  useEffect(() => { api.get("/score-push").then(setC).catch(() => {}); }, []);
+  if (!c) return null;
+  async function toggle(on) {
+    try { setC(await api.put("/score-push", { enabled: on })); toast(on ? "Tagesscore per Push an" : "Tagesscore per Push aus"); } catch (e) { toast(e.message, "error"); }
+  }
+  async function test() {
+    try { await api.post("/score-push/test"); toast("Test-Nachricht verschickt"); } catch (e) { toast(e.message, "error"); }
+  }
+  return (
+    <section className="panel">
+      <h2>Tagesscore per Push</h2>
+      <label className="check"><input type="checkbox" checked={c.enabled} onChange={(e) => toggle(e.target.checked)} />
+        Morgens Bereitschaft, Schlaf und Tagesziel schicken, sobald die Nacht verarbeitet ist</label>
+      <p className="tiny muted">{c.has_topic ? `Über ntfy, einmal am Tag.${c.last_sent ? ` Zuletzt am ${c.last_sent.split("-").reverse().join(".")}.` : ""}`
+        : "Dafür fehlt noch ein ntfy-Thema – einstellen unter Gewohnheiten → Abend-Erinnerung."}</p>
+      <div className="actions"><button className="btn" onClick={test} disabled={!c.has_topic}>Test senden</button></div>
     </section>
   );
 }

@@ -403,3 +403,20 @@ class Note(Base):
     kind: Mapped[str] = mapped_column(String(20), default="note")  # goal | rule | body | note
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class DiaryEntry(Base):
+    """Tagebuch: wie es dir ging (1–5) und was an dem Tag war (Schlagworte wie Alkohol, Sauna, Stress), dazu eine Notiz.
+    Schlagworte gelten für den Tag, an dem es passiert ist; ihre Wirkung zeigt sich meist in der Nacht und am Morgen danach."""
+    __tablename__ = "diary_entries"
+    __table_args__ = (UniqueConstraint("user_id", "day", name="uq_diary_user_day"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    day: Mapped[date] = mapped_column(Date)
+    mood: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    energy: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stress: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tags: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

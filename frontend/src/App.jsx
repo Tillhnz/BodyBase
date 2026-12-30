@@ -7,7 +7,6 @@ import { loadMeta, resetMeta } from "./meta.js";
 import Activities, { ActivityDetail } from "./pages/Activities.jsx";
 import Heatmap from "./pages/Heatmap.jsx";
 import Admin from "./pages/Admin.jsx";
-import Home from "./pages/Home.jsx";
 import Today from "./os/Today.jsx";
 import OsHealth from "./os/Health.jsx";
 import Training from "./os/Training.jsx";
@@ -81,7 +80,7 @@ export default function App() {
         <ErrorBoundary>
           <Routes>
             <Route path="/" element={<Today />} />
-            <Route path="/overview" element={<Home user={user} />} />
+            <Route path="/overview" element={<Navigate to="/" replace />} />
             <Route path="/training" element={<Training />} />
             <Route path="/nutrition" element={<Nutrition />} />
             <Route path="/plan" element={<Plan />} />

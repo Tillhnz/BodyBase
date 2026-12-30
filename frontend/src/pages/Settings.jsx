@@ -7,10 +7,10 @@ import { Segmented, useAsync } from "../components/ui.jsx";
 import { fmtNum } from "../fmt.js";
 import { CATEGORY_ORDER, useMeta } from "../meta.js";
 import { LookPanel } from "../os/Look.jsx";
+import { ScorePush } from "../habits/Reminder.jsx";
 import { useProviders } from "./Sources.jsx";
 
 const num = (s) => (s === "" || s == null ? null : Number(String(s).replace(",", ".")));
-const DEFAULT_HOME = ["weight", "resting_hr", "hrv", "sleep_duration", "steps", "vo2max"];
 
 function Profile({ user, onChange }) {
   const [f, setF] = useState({ name: user.name || "", height_cm: user.height_cm ?? "", birth_year: user.birth_year ?? "", sex: user.sex || "" });
@@ -70,43 +70,6 @@ function Goals({ user, onChange }) {
       </div>
       <div className="actions"><button className="btn primary">Speichern</button></div>
     </form>
-  );
-}
-
-function HomeCards({ user, onChange }) {
-  const meta = useMeta();
-  const [sel, setSel] = useState(user.prefs?.home?.length ? user.prefs.home : DEFAULT_HOME);
-  if (!meta) return null;
-  function toggle(k) {
-    setSel((s) => (s.includes(k) ? s.filter((x) => x !== k) : s.length >= 12 ? s : [...s, k]));
-  }
-  async function save() {
-    try {
-      onChange(await api.put("/me/prefs", { home: sel }));
-      toast("Startseite gespeichert");
-    } catch (err) { toast(err.message, "error"); }
-  }
-  return (
-    <section className="panel">
-      <h2>Werte auf der Übersicht</h2>
-      <p className="muted small">Bis zu 12 Messgrößen, in der Reihenfolge, in der du sie anklickst.</p>
-      {CATEGORY_ORDER.map((c) => (
-        <div key={c} style={{ marginBottom: "0.7rem" }}>
-          <div className="tiny muted" style={{ marginBottom: "0.3rem" }}>{meta.categories[c]}</div>
-          <div className="chips">
-            {meta.metrics.filter((m) => m.category === c).map((m) => (
-              <button key={m.key} type="button" className={`chip cat-${c}${sel.includes(m.key) ? " on" : ""}`} onClick={() => toggle(m.key)}>
-                <i />{m.label}{sel.includes(m.key) ? ` ${sel.indexOf(m.key) + 1}` : ""}
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
-      <div className="actions">
-        <button className="btn primary" onClick={save}>Speichern</button>
-        <button className="btn" onClick={() => setSel(DEFAULT_HOME)}>Standard</button>
-      </div>
-    </section>
   );
 }
 
@@ -237,10 +200,10 @@ export default function Settings({ user, onChange }) {
             <h2>Darstellung</h2>
             <LookPanel />
           </section>
+          <ScorePush />
           <Priority user={user} onChange={onChange} />
         </div>
         <div>
-          <HomeCards user={user} onChange={onChange} />
           <ApiKeys />
           <Account />
         </div>

@@ -98,7 +98,7 @@ function Figure({ shapes, values, max, title, hover, setHover, color, levels }) 
  * Körperkarte vorne und hinten. values: { muscle: Zahl }. unit: Beschriftung der Zahl (z. B. "Sätze").
  * list: daneben die Regionen als Rangliste.
  */
-export default function BodyMap({ values = {}, unit = "", color = "var(--c-activity)", list = true, size = "md", detail, levels = false }) {
+export default function BodyMap({ values = {}, unit = "", color = "var(--c-activity)", list = true, size = "md", detail, levels = false, legend = levels }) {
   const [hover, setHover] = useState(null);
   const entries = Object.entries(values).filter(([m, v]) => v > 0 && MUSCLE_LABELS[m]).sort((a, b) => b[1] - a[1]);
   const max = entries.length ? entries[0][1] : 0;
@@ -127,7 +127,7 @@ export default function BodyMap({ values = {}, unit = "", color = "var(--c-activ
           {!entries.length && <li className="muted small">Im Zeitraum nichts trainiert.</li>}
         </ol>
       )}
-      {levels && (
+      {legend && (
         <div className="body-legend">
           <span><i style={{ background: "var(--body-none)" }} />gar nicht</span>
           {LEVELS.map((l) => <span key={l.label}><i style={{ background: l.color }} />{l.label}</span>)}

@@ -29,7 +29,8 @@ export default function Plan() {
   };
   const delSess = async (s) => { await api.del(`/os/sessions/${s.id}`); reload(); };
   return (
-    <Screen data={d} actions={<button className="os-pill" onClick={() => setRaceForm({})}>Rennen eintragen</button>}>
+    <Screen data={d} actions={<><button className="os-pill" onClick={() => setRaceForm({})}>Rennen eintragen</button>
+      <Link className="os-pill ghost" to="/battery">Körperbatterie-Prognose</Link></>}>
       <Grid>
         {d.block && <Timeline block={d.block} />}
 
@@ -64,7 +65,7 @@ export default function Plan() {
               );
             })}
           </div>
-          <p className="os-note">Geplante Einheiten haken sich selbst ab, sobald am selben Tag eine Einheit der Sportart ankommt.</p>
+          <p className="os-note">Geplante Einheiten haken sich selbst ab, sobald am selben Tag eine Einheit der Sportart ankommt. Was sie heute und morgen kosten, rechnet die <Link to="/battery">Körperbatterie</Link> vorher aus.</p>
         </Card>
 
         <Card title="Rennen" tag={`${d.races.length}`} span={2}>

@@ -6,7 +6,6 @@ import { EmptyState, useAsync } from "../components/ui.jsx";
 import { Big, Card, Grid, OsLoading, Row, Screen } from "./kit.jsx";
 import { DayCurve, OsBars } from "./charts.jsx";
 
-const hhmm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 
 /** Körperbatterie: Tagesverlauf (antippbar je Tag) und die letzten 30 Tage als Spanne von abends bis morgens. */
 export default function Battery() {
@@ -26,17 +25,36 @@ export default function Battery() {
       <Grid>
         {c && (
           <Card title={c.day === todayIso() ? "Heute" : fmtDay(c.day)} tag={`morgens ${c.high} · tief ${c.low}`} span={4} source={d.source}
-            foot="Marken: aufgewacht, Training (antippen öffnet die Einheit), schlafen">
-            <DayCurve points={c.points} events={c.events} height={230} onPickEvent={(ev) => navigate(`/activities/${ev.activity_id}`)} />
-            {c.events.length > 0 && (
-              <div className="os-ev-list">
-                {c.events.map((ev, i) => (
-                  ev.activity_id
-                    ? <Link key={i} to={`/activities/${ev.activity_id}`} className={`os-ev-chip ${ev.kind}`}>{hhmm(ev.minute)} {ev.label}{ev.drain ? ` −${ev.drain}` : ""}</Link>
-                    : <span key={i} className={`os-ev-chip ${ev.kind}`}>{hhmm(ev.minute)} {ev.label}</span>
-                ))}
-              </div>
+            foot={c.forecast ? `gestrichelt: Prognose bis Mitternacht mit üblicher Schlafenszeit (${c.forecast.bed} Uhr) und dem Trainingsplan` : "Flächen: Training · Marken: aufgewacht, schlafen"}>
+            <DayCurve points={c.points} forecast={c.forecast?.points} events={[...c.events, ...(c.forecast?.events || [])]} height={230}
+              onPickEvent={(ev) => navigate(`/activities/${ev.activity_id}`)} />
+          </Card>
+        )}
+
+        {c && (
+          <Card title="Was hinzugekommen ist und was abgezogen hat" span={c.forecast || d.tomorrow ? 2 : 4}>
+            <Breakdown items={c.breakdown} />
+            {c.forecast && (
+              <>
+                <div className="bb-sub">Prognose für den Rest des Tages</div>
+                <Breakdown items={[
+                  ...c.forecast.planned.map((p) => ({ kind: "planned", label: p.label, from: p.from, to: p.to, delta: -p.drain, detail: `${p.sport} · ${p.minutes} min · geplant`, planned: true })),
+                  { kind: "sleep", label: "Schlafen gehen", from: c.forecast.bed, to: "24:00", delta: null, detail: `bis dahin etwa ${c.forecast.low}` },
+                ]} />
+                {!c.forecast.planned.length && <p className="os-note">Für heute ist nichts geplant. <Link to="/plan">Einheit planen</Link>, dann rechnet die Prognose sie ein.</p>}
+              </>
             )}
+          </Card>
+        )}
+
+        {d.tomorrow && c?.day === todayIso() && (
+          <Card title="Morgen" tag={`Prognose · früh ${d.tomorrow.high}`} span={2} to="/plan"
+            foot={`aufwachen etwa ${d.tomorrow.wake}, Schlafen ${d.tomorrow.bed} · Morgenwert höchstens ${d.tomorrow.cap} (Bereitschaft der letzten Woche)`}>
+            <DayCurve points={d.tomorrow.points} allForecast events={d.tomorrow.events} height={150} />
+            {d.tomorrow.planned.length ? (
+              <Breakdown items={d.tomorrow.planned.map((p) => ({ kind: "planned", label: p.label, from: p.from, to: p.to, delta: -p.drain, detail: `${p.sport} · ${p.minutes} min`, planned: true }))} />
+            ) : <p className="os-note">Morgen ist noch nichts geplant – mit einer Einheit im Plan siehst du hier, wie viel sie kostet.</p>}
+            <p className="os-note">Tiefstwert morgen Abend etwa {d.tomorrow.low}.</p>
           </Card>
         )}
 
@@ -83,5 +101,23 @@ export default function Battery() {
         )}
       </Grid>
     </Screen>
+  );
+}
+
+function Breakdown({ items }) {
+  if (!items?.length) return <p className="os-note">Noch nichts für diesen Tag.</p>;
+  return (
+    <ul className="bb-break">
+      {items.map((x, i) => {
+        const inner = (
+          <>
+            <span className="bb-time"><i />{x.from}{x.to ? `–${x.to}` : ""}</span>
+            <span className="bb-what"><b>{x.label}</b>{x.detail && <small>{x.sport && x.kind === "training" ? `${x.sport} · ` : ""}{x.detail}</small>}</span>
+            <span className={`bb-delta${x.delta > 0 ? " up" : x.delta < 0 ? " down" : ""}`}>{x.delta == null ? "" : `${x.delta > 0 ? "+" : x.delta < 0 ? "−" : "±"}${Math.abs(x.delta)}`}</span>
+          </>
+        );
+        return <li key={i} className={`k-${x.kind}`}>{x.activity_id ? <Link to={`/activities/${x.activity_id}`}>{inner}</Link> : <div>{inner}</div>}</li>;
+      })}
+    </ul>
   );
 }

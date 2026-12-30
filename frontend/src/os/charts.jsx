@@ -277,34 +277,49 @@ export function weekdayLetter(iso) {
  * Verlauf über einen Tag (Minuten 0–1440), z. B. Körperbatterie. events: [{ minute, label, kind }] als Marken.
  * Fadenkreuz mit Uhrzeit und Wert; onPickEvent beim Antippen einer Marke.
  */
-export function DayCurve({ points, events = [], height = 200, color = "var(--c-recovery)", max = 100, unit = "", onPickEvent }) {
+export function DayCurve({ points, forecast, events = [], height = 200, color = "var(--c-recovery)", max = 100, unit = "", onPickEvent, allForecast = false }) {
   const [ref, w] = useWidth(320);
   const [hover, setHover] = useState(null);
-  if (!points?.length) return <div ref={ref} className="os-chart empty" style={{ height }} />;
+  const real = allForecast ? [] : points || [];
+  const fc = allForecast ? points || [] : forecast || [];
+  const all = [...real.map((p) => [...p, false]), ...fc.filter((p) => !real.length || p[0] > real[real.length - 1][0]).map((p) => [...p, true])];
+  if (!all.length) return <div ref={ref} className="os-chart empty" style={{ height }} />;
   const H = height - 20;
-  const x = (m) => (m / 1440) * (w - 8) + 4;
+  const x = (m) => (Math.max(0, Math.min(1440, m)) / 1440) * (w - 8) + 4;
   const y = (v) => 6 + (1 - v / max) * (H - 10);
-  const d = points.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
-  const last = points[points.length - 1];
+  const path = (ps) => ps.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  const fcLine = real.length && fc.length ? [real[real.length - 1], ...fc.filter((p) => p[0] > real[real.length - 1][0])] : fc;
+  const last = real[real.length - 1];
   const hhmm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(Math.round(m % 60)).padStart(2, "0")}`;
   const onMove = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
     const m = ((e.clientX - r.left - 4) / (w - 8)) * 1440;
     let best = 0;
-    for (let i = 0; i < points.length; i++) if (Math.abs(points[i][0] - m) < Math.abs(points[best][0] - m)) best = i;
-    setHover(Math.abs(points[best][0] - m) < 40 ? best : null);
+    for (let i = 0; i < all.length; i++) if (Math.abs(all[i][0] - m) < Math.abs(all[best][0] - m)) best = i;
+    setHover(Math.abs(all[best][0] - m) < 40 ? best : null);
   };
-  const hp = hover != null ? points[hover] : null;
-  const near = hp ? events.find((ev) => Math.abs(ev.minute - hp[0]) <= 20) : null;
+  const hp = hover != null ? all[hover] : null;
+  const near = hp ? events.find((ev) => (ev.end ? hp[0] >= ev.minute - 10 && hp[0] <= ev.end + 10 : Math.abs(ev.minute - hp[0]) <= 20)) : null;
   return (
     <div ref={ref} className="os-chart" style={{ height }} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)}>
       <svg width={w} height={height} role="img" aria-label="Tagesverlauf">
         {[25, 50, 75].map((v) => <line key={v} x1={0} x2={w} y1={y(v)} y2={y(v)} className="os-gridline" />)}
-        <g style={{ "--lc": color }}>
-          <path d={`${d}L${x(last[0])},${H}L${x(points[0][0])},${H}Z`} className="os-area" />
-          <path d={d} className="os-line" pathLength="1" />
-        </g>
-        <circle cx={x(last[0])} cy={y(last[1])} r={4.5} className="os-hdot" style={{ "--lc": color }} />
+        {events.filter((ev) => ev.end).map((ev, i) => (
+          <rect key={`b${i}`} x={x(ev.minute)} width={Math.max(3, x(ev.end) - x(ev.minute))} y={0} height={H} className={`os-ev-band ${ev.kind}`} />
+        ))}
+        {real.length > 0 && (
+          <g style={{ "--lc": color }}>
+            <path d={`${path(real)}L${x(last[0])},${H}L${x(real[0][0])},${H}Z`} className="os-area" />
+            <path d={path(real)} className="os-line" pathLength="1" />
+          </g>
+        )}
+        {fcLine.length > 1 && (
+          <g style={{ "--lc": color }}>
+            <path d={`${path(fcLine)}L${x(fcLine[fcLine.length - 1][0])},${H}L${x(fcLine[0][0])},${H}Z`} className="os-area os-fc-area" />
+            <path d={path(fcLine)} className="os-fc-line" />
+          </g>
+        )}
+        {last && <circle cx={x(last[0])} cy={y(last[1])} r={4.5} className="os-hdot" style={{ "--lc": color }} />}
         {events.map((ev, i) => (
           <g key={i} className={`os-ev ${ev.kind}${onPickEvent && ev.activity_id ? " pick" : ""}`} transform={`translate(${x(ev.minute)},0)`}
             onClick={onPickEvent && ev.activity_id ? () => onPickEvent(ev) : undefined}>
@@ -314,13 +329,13 @@ export function DayCurve({ points, events = [], height = 200, color = "var(--c-r
           </g>
         ))}
         {hp && <><line x1={x(hp[0])} x2={x(hp[0])} y1={0} y2={H} className="os-cross" /><circle cx={x(hp[0])} cy={y(hp[1])} r={4.5} className="os-hdot" style={{ "--lc": color }} /></>}
-        {[0, 360, 720, 1080, 1440].map((m) => (
-          <text key={m} x={x(m)} y={height - 4} className="os-axis" textAnchor={m === 0 ? "start" : m === 1440 ? "end" : "middle"}>{m === 1440 ? "24 Uhr" : `${m / 60} Uhr`}</text>
+        {(w < 300 ? [0, 720, 1440] : [0, 360, 720, 1080, 1440]).map((m) => (
+          <text key={m} x={x(m)} y={height - 4} className="os-axis" textAnchor={m === 0 ? "start" : m === 1440 ? "end" : "middle"}>{w < 300 ? (m === 1440 ? "24 Uhr" : `${m / 60}`) : m === 1440 ? "24 Uhr" : `${m / 60} Uhr`}</text>
         ))}
       </svg>
       {hp && (
         <Tip x={x(hp[0])} w={w}>
-          <b>{hhmm(hp[0])} Uhr</b>
+          <b>{hhmm(hp[0])} Uhr{hp[2] ? " · Prognose" : ""}</b>
           <span><strong>{Math.round(hp[1])}{unit}</strong></span>
           {near && <span>{near.label}{near.drain ? ` · −${near.drain}` : ""}</span>}
         </Tip>

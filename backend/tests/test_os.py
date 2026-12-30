@@ -109,3 +109,22 @@ def test_walk_without_gps_is_skipped_and_battery_screen(client):
     b2 = client.get(f"/api/os/battery?day={past}", headers=headers).json()
     assert b2["curve"]["day"] == past and b2["curve"]["points"][-1][0] >= 1430
     assert any(e["kind"] == "training" for e in b2["curve"]["events"])
+
+
+def test_battery_breakdown_and_forecast_with_plan(client):
+    headers, _ = register(client)
+    _seed(client, headers)
+    t = date.today()
+    client.post("/api/os/sessions", headers=headers, json={"day": t.isoformat(), "sport": "swim", "title": "Schwimmen locker", "minutes": 45})
+    client.post("/api/os/sessions", headers=headers, json={"day": (t + timedelta(days=1)).isoformat(), "sport": "run", "title": "Intervalle", "minutes": 60})
+    b = client.get("/api/os/battery", headers=headers).json()
+    c = b["curve"]
+    assert any(x["kind"] == "sleep" and x["delta"] > 0 for x in c["breakdown"])
+    fc = c["forecast"]
+    assert fc and fc["points"][-1][0] == 1440 and any(e["label"] == "Schwimmen locker" and e["drain"] > 0 for e in fc["planned"])
+    tm = b["tomorrow"]
+    assert tm["planned"][0]["label"] == "Intervalle" and 5 <= tm["low"] < tm["high"] <= 100
+    past = (t - timedelta(days=2)).isoformat()
+    c2 = client.get(f"/api/os/battery?day={past}", headers=headers).json()["curve"]
+    tr = [x for x in c2["breakdown"] if x["kind"] == "training"]
+    assert tr and tr[0]["delta"] < 0 and tr[0]["from"] and tr[0]["activity_id"] and c2["forecast"] is None

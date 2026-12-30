@@ -448,6 +448,12 @@ def comparisons(data: Data) -> list[dict]:
             comp(*args, note="Vergleich nur ab der ersten Einnahme; Supplements wirken oft erst über Wochen – siehe auch Vorher/Nachher unter Supplements.")
     except Exception:  # noqa: BLE001
         pass
+    try:  # Tagebuch-Schlagworte als Einflussfaktor
+        from . import diary as DI
+        for args in DI.comparisons_for(data):
+            comp(*args, note="Aus deinem Tagebuch: Tage mit dem Schlagwort gegen Tage mit Eintrag, aber ohne.")
+    except Exception:  # noqa: BLE001
+        pass
     out.sort(key=lambda c: -c["strongest"])
     return out
 

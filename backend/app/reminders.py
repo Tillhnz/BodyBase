@@ -57,10 +57,11 @@ def message(items: list[dict]) -> tuple[str, str]:
     return title, "\n".join(lines) + ("\n…" if n > 8 else "")
 
 
-def send(topic: str, title: str, body: str, path: str = "/habits") -> None:
+def send(topic: str, title: str, body: str, path: str = "/habits", label: str | None = None, tags: list | None = None) -> None:
     url = settings.public_url.rstrip("/") + path
-    payload = {"topic": topic, "title": title, "message": body, "priority": 3, "tags": ["white_check_mark"], "click": url,
-               "actions": [{"action": "view", "label": "Supplements öffnen" if "supplements" in path else "Gewohnheiten öffnen", "url": url, "clear": True}]}
+    label = label or ("Supplements öffnen" if "supplements" in path else "Gewohnheiten öffnen")
+    payload = {"topic": topic, "title": title, "message": body, "priority": 3, "tags": tags or ["white_check_mark"], "click": url,
+               "actions": [{"action": "view", "label": label, "url": url, "clear": True}]}
     r = httpx.post(settings.ntfy_url.rstrip("/"), json=payload, timeout=15)
     r.raise_for_status()
 
@@ -148,12 +149,83 @@ def run_once(now: datetime | None = None, sender=send) -> int:
     return sent
 
 
+# ---------- Tagesscore: Push, sobald die Nacht da ist ----------
+
+def score_config(user: User) -> dict:
+    c = dict((user.prefs or {}).get("score_push") or {})
+    return {"enabled": c.get("enabled", True), "last_sent": c.get("last_sent"), "topic": topic_for(user)}
+
+
+def score_message(db: Session, user: User, d=None) -> tuple[str, str] | None:
+    """Titel und Text für den Tagesscore – nur wenn die Nacht zu diesem Tag schon verarbeitet ist."""
+    from datetime import timedelta
+
+    from . import scores
+    d = d or today()
+    ctx = scores.Context(db, user, d - timedelta(days=70), d)
+    night = ctx.nights.get(d)
+    r = ctx.readiness(d)
+    if not night or not r or not any(p["key"] == "sleep" for p in r["parts"]):
+        return None
+    v = r["value"]
+    word = "gut erholt" if v >= 70 else "Erholung im Plan" if v >= 45 else "Erholung hinkt hinterher"
+    title = f"Bereitschaft {v} – {word}"
+    lines = []
+    sl = ctx.sleep(d)
+    asleep = night.asleep_min or 0
+    lines.append(f"Schlaf {int(asleep // 60)}:{int(asleep % 60):02d} h" + (f", Schlafwert {sl['value']}" if sl else ""))
+    for p in r["parts"]:
+        if p["key"] in ("hrv", "resting_hr") and p.get("text"):
+            lines.append(f"{p['label']} {p['text']}")
+    lo, hi = ctx.target(v)
+    if lo is not None and hi is not None:
+        lines.append(f"Belastung heute: {round(lo)}–{round(hi)}")
+    need = ctx.need(d)["need"]
+    if need and asleep < need - 30:
+        lines.append(f"Schlafschuld – heute Nacht etwa {int(need // 60)}:{int(need % 60):02d} h einplanen")
+    return title, "\n".join(lines)
+
+
+def run_scores(now: datetime | None = None, sender=send) -> int:
+    """Einmal am Tag den Tagesscore schicken, sobald Schlaf und Bereitschaft für heute feststehen (zwischen 4 und 20 Uhr)."""
+    from .models import SleepSession
+    now = now or datetime.now(tz())
+    if not 4 <= now.hour < 20:
+        return 0
+    day = now.date()
+    sent = 0
+    with SessionLocal() as db:
+        for user in db.scalars(select(User)):
+            c = score_config(user)
+            if not c["enabled"] or c["last_sent"] == day.isoformat() or not c["topic"]:
+                continue
+            if not db.scalar(select(SleepSession.id).where(SleepSession.user_id == user.id, SleepSession.day == day).limit(1)):
+                continue
+            msg = score_message(db, user, day)
+            if not msg:
+                continue
+            try:
+                sender(c["topic"], msg[0], msg[1], "/", label="BodyBase öffnen", tags=["zap"])
+                sent += 1
+            except Exception as e:  # noqa: BLE001
+                log.warning("Tagesscore an %s fehlgeschlagen: %s", user.id, e)
+                continue
+            prefs = dict(user.prefs or {})
+            sp = dict(prefs.get("score_push") or {})
+            sp["last_sent"] = day.isoformat()
+            prefs["score_push"] = sp
+            user.prefs = prefs
+            db.commit()
+    return sent
+
+
 def start_background() -> None:
     def loop() -> None:
         while True:
             try:
                 run_once()
                 run_supplements()
+                run_scores()
             except Exception:
                 log.exception("Erinnerungen fehlgeschlagen")
             _time.sleep(60)

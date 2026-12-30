@@ -10,6 +10,7 @@ import HabitYear from "./HabitYear.jsx";
 import Reminder from "./Reminder.jsx";
 import Supplements from "./Supplements.jsx";
 import { useSearchParams } from "react-router-dom";
+import Diary from "./Diary.jsx";
 
 const WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const COLORS = ["var(--c-recovery)", "var(--c-activity)", "var(--c-heart)", "var(--c-body)", "var(--c-sleep)", "var(--c-nutrition)"];
@@ -20,8 +21,8 @@ export default function Habits() {
   const [showArchived, setShowArchived] = useState(false);
   const [view, setView] = useState("heute");
   const [params, setParams] = useSearchParams();
-  const tab = params.get("ansicht") === "supplements" ? "supplements" : "habits";
-  const setTab = (t) => setParams(t === "supplements" ? { ansicht: "supplements" } : {}, { replace: true });
+  const tab = ["supplements", "tagebuch"].includes(params.get("ansicht")) ? params.get("ansicht") : "habits";
+  const setTab = (t) => setParams(t === "habits" ? {} : { ansicht: t }, { replace: true });
   async function load() { setItems((await api.get(`/habits${showArchived ? "?archived=true" : ""}`)).filter((h) => !h.supplement)); }
   useEffect(() => { load().catch(() => setItems([])); }, [showArchived]); // eslint-disable-line react-hooks/exhaustive-deps
   const update = (h) => setItems((cur) => cur.map((x) => (x.id === h.id ? h : x)));
@@ -30,15 +31,16 @@ export default function Habits() {
     <div className="cat-recovery">
       <div className="page-head">
         <div>
-          <h1>{tab === "supplements" ? "Supplements" : "Gewohnheiten"}</h1>
+          <h1>{tab === "supplements" ? "Supplements" : tab === "tagebuch" ? "Tagebuch" : "Gewohnheiten"}</h1>
           <p>{tab === "supplements" ? "Was du nimmst, wann es sinnvoll ist – Vitamin D nach UV-Index an deinem Ort – und ob es wirkt."
+            : tab === "tagebuch" ? "Wie es dir geht und was los war – BodyBase zeigt, was davon deinen Schlaf, deine HRV und deine Bereitschaft verändert."
             : "Kleine Dinge jeden Tag: Liegestütze, Dehnen, Wasser. Mit Zielen, die jede Woche ein Stück wachsen. Übungen zählen auch für die Körperkarte."}</p>
         </div>
         <div className="actions">
-          <Segmented value={tab} onChange={setTab} label="Bereich" options={[{ value: "habits", label: "Gewohnheiten" }, { value: "supplements", label: "💊 Supplements" }]} />
+          <Segmented value={tab} onChange={setTab} label="Bereich" options={[{ value: "tagebuch", label: "Tagebuch" }, { value: "habits", label: "Gewohnheiten" }, { value: "supplements", label: "Supplements" }]} />
         </div>
       </div>
-      {tab === "supplements" ? <Supplements /> : <HabitsMain {...{ items, setItems, edit, setEdit, showArchived, setShowArchived, view, setView, load, update }} />}
+      {tab === "tagebuch" ? <Diary /> : tab === "supplements" ? <Supplements /> : <HabitsMain {...{ items, setItems, edit, setEdit, showArchived, setShowArchived, view, setView, load, update }} />}
     </div>
   );
 }

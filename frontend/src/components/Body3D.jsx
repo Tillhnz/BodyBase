@@ -44,6 +44,12 @@ export default function Body3D({ values, mode, height = 380 }) {
   const meshes = useRef([]);
   const [tip, setTip] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [look, setLook] = useState(0);
+  useEffect(() => {
+    const f = () => setLook((x) => x + 1);
+    window.addEventListener("themechange", f);
+    return () => window.removeEventListener("themechange", f);
+  }, []);
 
   useEffect(() => {
     const el = box.current;
@@ -130,20 +136,20 @@ export default function Body3D({ values, mode, height = 380 }) {
   // Farben je Modus und Wert
   useEffect(() => {
     const neutral = cssColor("--line-2", "#33435c");
-    const base = mode === "fat" ? cssColor("--c-nutrition", "#f2d15b") : cssColor("--c-body", "#4cc9f0");
-    const up = cssColor("--good", "#5ee2a0");
-    const down = cssColor("--signal", "#ff5d6c");
+    const [loVar, hiVar] = segmentColors(mode);
+    const hi = cssColor(hiVar, "#2E6BFF");
+    const lo = loVar ? cssColor(loVar, "#ff5d6c") : new THREE.Color(scaleLow("#" + hi.getHexString()));
     const skin = cssColor("--mute", "#8b97ab");
     for (const m of meshes.current) {
       const v = values?.[m.userData.part];
       let c;
-      if (!PART_LABEL[m.userData.part]) c = skin.clone().lerp(neutral, 0.5);
+      if (!PART_LABEL[m.userData.part]) c = skin.clone().lerp(neutral, 0.6);
       else if (!v || v.value == null) c = neutral.clone();
-      else if (mode === "change") c = neutral.clone().lerp(v.value >= 0 ? up : down, Math.min(1, Math.abs(v.value)));
-      else c = neutral.clone().lerp(base, 0.25 + 0.75 * Math.max(0, Math.min(1, v.value)));
+      else if (mode === "change") c = neutral.clone().lerp(v.value >= 0 ? hi : lo, Math.min(1, 0.25 + 0.75 * Math.abs(v.value)));
+      else c = lo.clone().lerp(hi, Math.max(0, Math.min(1, v.value)));
       m.material.color.copy(c);
     }
-  }, [values, mode]);
+  }, [values, mode, look]);
 
   const t = tip && values?.[tip.part];
   if (failed) return <p className="muted small">Dein Browser kann keine 3D-Grafik anzeigen.</p>;
@@ -161,9 +167,14 @@ export default function Body3D({ values, mode, height = 380 }) {
 }
 
 /** Werte je Segment aus /body-segments für den gewählten Modus. */
+/**
+ * Werte je Körperteil für das Modell. Muskel- und Fettanteil werden zwischen dem kleinsten und größten Teil gestreckt,
+ * damit die Unterschiede klar sichtbar sind (die echten Zahlen stehen im Tooltip und in der Legende).
+ * Rückgabe: { values: { part: { value 0..1 (bei change −1..1), lines } }, range: { min, max, unit } }
+ */
 export function segmentValues(segments, mode) {
   const out = {};
-  const changes = [];
+  const raw = {};
   for (const s of segments || []) {
     if (!PART_LABEL[s.part]) continue;
     const mus = s.muscle?.last, fat = s.fat?.last;
@@ -173,15 +184,38 @@ export function segmentValues(segments, mode) {
       fat != null ? `Fett ${fmtNum(fat, 1)} kg${s.fat?.change != null ? ` (${s.fat.change > 0 ? "+" : ""}${fmtNum(s.fat.change, 1)})` : ""}` : null,
       mus != null && fat != null ? `Fettanteil ${fmtNum((fat / total) * 100, 0)} %` : null,
     ].filter(Boolean);
-    let value = null;
-    if (mode === "muscle" && mus != null) value = fat != null ? (mus / total - 0.5) / 0.45 : 1;
-    if (mode === "fat" && fat != null) value = mus != null ? Math.min(1, (fat / total) / 0.4) : 1;
-    if (mode === "change" && s.muscle?.change != null) { value = s.muscle.change; changes.push(Math.abs(value)); }
-    out[s.part] = { value, lines };
+    let v = null;
+    if (mode === "muscle" && mus != null) v = fat != null ? (mus / total) * 100 : mus;
+    if (mode === "fat" && fat != null) v = mus != null ? (fat / total) * 100 : fat;
+    if (mode === "change" && s.muscle?.change != null) v = s.muscle.change;
+    raw[s.part] = v;
+    out[s.part] = { value: null, lines };
   }
-  if (mode === "change") {
-    const max = Math.max(0.2, ...changes);
-    for (const k of Object.keys(out)) if (out[k].value != null) out[k].value /= max;
+  const vals = Object.values(raw).filter((v) => v != null);
+  let range = null;
+  if (vals.length) {
+    if (mode === "change") {
+      const max = Math.max(0.2, ...vals.map(Math.abs));
+      for (const k of Object.keys(raw)) if (raw[k] != null) out[k].value = raw[k] / max;
+      range = { min: -max, max, unit: "kg" };
+    } else {
+      let lo = Math.min(...vals), hi = Math.max(...vals);
+      if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+      for (const k of Object.keys(raw)) if (raw[k] != null) out[k].value = (raw[k] - lo) / (hi - lo);
+      range = { min: Math.min(...vals), max: Math.max(...vals), unit: "%" };
+    }
   }
-  return out;
+  return { values: out, range };
+}
+
+/** Farben passend zum Stil: Muskeln in der Akzentfarbe, Fett warm, Veränderung grün/rot. */
+export function segmentColors(mode) {
+  return mode === "fat" ? [null, "--c-metabolic"] : mode === "change" ? ["--signal", "--good"] : [null, "--accent"];
+}
+
+/** Helle bzw. dunkle Variante einer Farbe als unteres Ende der Skala (je nach Stil). */
+export function scaleLow(hex) {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark";
+  const c = new THREE.Color(hex);
+  return "#" + c.lerp(new THREE.Color(dark ? "#2a3240" : "#ffffff"), 0.8).getHexString();
 }

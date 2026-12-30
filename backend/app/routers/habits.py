@@ -235,3 +235,81 @@ def log_habit(habit_id: int, data: LogIn, user: User = Depends(current_user), db
 @router.get("/insights")
 def insights(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return coach.insights(db, user.id, today())
+
+
+# ---------- Tagebuch ----------
+
+class DiaryIn(BaseModel):
+    mood: int | None = Field(None, ge=1, le=5)
+    energy: int | None = Field(None, ge=1, le=5)
+    stress: int | None = Field(None, ge=1, le=5)
+    tags: list[str] | None = Field(None, max_length=30)
+    note: str | None = Field(None, max_length=4000)
+
+
+@router.get("/diary/tags")
+def diary_tags(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from .. import diary
+    return diary.tags(db, user)
+
+
+@router.get("/diary/effects")
+def diary_effects(days: int = 365, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from .. import diary
+    return diary.effects(db, user, max(30, min(days, 1500)))
+
+
+@router.get("/diary/history")
+def diary_history(days: int = 60, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from .. import diary
+    return diary.history(db, user, max(7, min(days, 730)))
+
+
+@router.get("/diary/{day}")
+def diary_get(day: date, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from .. import diary
+    return diary.get(db, user, day)
+
+
+@router.put("/diary/{day}")
+def diary_put(day: date, data: DiaryIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from .. import diary
+    if day > today():
+        raise HTTPException(400, "Einträge gehen nur für heute und frühere Tage")
+    return diary.save(db, user, day, data.model_dump(exclude_unset=True))
+
+
+# ---------- Tagesscore per Push ----------
+
+class ScorePushIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/score-push")
+def get_score_push(user: User = Depends(current_user)):
+    from .. import reminders as R
+    c = R.score_config(user)
+    return {"enabled": c["enabled"], "last_sent": c["last_sent"], "has_topic": bool(c["topic"])}
+
+
+@router.put("/score-push")
+def put_score_push(data: ScorePushIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    prefs = dict(user.prefs or {})
+    prefs["score_push"] = {**(prefs.get("score_push") or {}), "enabled": data.enabled}
+    user.prefs = prefs
+    db.commit()
+    return get_score_push(user)
+
+
+@router.post("/score-push/test")
+def test_score_push(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from .. import reminders as R
+    topic = R.topic_for(user)
+    if not topic:
+        raise HTTPException(422, "Kein ntfy-Thema eingestellt (unter Gewohnheiten → Abend-Erinnerung).")
+    msg = R.score_message(db, user) or ("Bereitschaft (Beispiel)", "Für heute ist die Nacht noch nicht da – so sieht die Nachricht aus, sobald sie verarbeitet ist.")
+    try:
+        R.send(topic, msg[0], msg[1], "/", label="BodyBase öffnen", tags=["zap"])
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"ntfy nicht erreichbar: {e}") from e
+    return {"ok": True}
