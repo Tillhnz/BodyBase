@@ -27,7 +27,7 @@ Der Kern, an dem alle deine Fitness- und Gesundheitsdaten zusammenkommen: Uhr, R
 | Apple Health | Push (Health Auto Export) oder Export-Datei | Alles aus iPhone und Apple Watch |
 | Android Health Connect | Push (App „BodyBase Sync“) | Samsung Health, Google Fit, Xiaomi, Zepp … |
 | Withings | OAuth | Waage, Körperzusammensetzung, Blutdruck, Schlaf, Schritte |
-| Fitbit / Google Pixel Watch | OAuth | Schritte, Ruhepuls, HRV, Schlafphasen, SpO₂, VO₂max, Gewicht, Trainings |
+| Fitbit / Google Pixel Watch (Google Health API) | OAuth (eigenes Google-Cloud-Projekt) | Puls über den ganzen Tag, Ruhepuls, HRV, Schlafphasen, SpO₂, Atemfrequenz, Hauttemperatur, VO₂max, Schritte, Gewicht, Trainings mit GPS-Strecke |
 | Polar | OAuth (AccessLink) | Trainings, Schlaf, Nightly Recharge, Aktivität |
 | Oura | OAuth | Schlaf, Bereitschaft, HRV, Temperatur, SpO₂, Schritte |
 | WHOOP | OAuth | Recovery, HRV, Strain, Schlaf, Trainings |

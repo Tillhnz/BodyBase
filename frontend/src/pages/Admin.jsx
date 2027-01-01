@@ -244,11 +244,11 @@ function Server() {
           <span className="hint">Unter dieser Adresse ist BodyBase von außen erreichbar. Daraus entstehen die Rücksprung-Adressen für Strava, Withings &amp; Co.
             ({(v.public_url || "https://…").replace(/\/+$/, "")}/api/oauth/&lt;anbieter&gt;/callback). Die meisten Anbieter verlangen HTTPS.
             Nach einer Änderung die Callback-URLs bei den Anbietern anpassen.</span>
-          {v.public_url && !v.public_url.startsWith("https://") && <span className="hint warn">Ohne HTTPS lehnen Withings, Strava, Fitbit und andere die Anmeldung ab.</span>}
+          {v.public_url && !v.public_url.startsWith("https://") && <span className="hint warn">Ohne HTTPS lehnen Withings, Strava, Google und andere die Anmeldung ab.</span>}
         </label>
         <div className="form-grid">
           <label>Abgleich alle … Minuten<input inputMode="numeric" value={v.sync_interval_minutes} onChange={(e) => setV({ ...v, sync_interval_minutes: e.target.value })} />
-            <span className="hint">15 bis 1440. Fitbit erlaubt nur 150 Anfragen pro Stunde, 60 ist ein guter Wert.</span></label>
+            <span className="hint">15 bis 1440. 60 ist ein guter Wert; Fitbit/Google Health synchronisiert ohnehin nur etwa alle 15 Minuten.</span></label>
           <label>Erster Abgleich holt … Tage<input inputMode="numeric" value={v.backfill_days} onChange={(e) => setV({ ...v, backfill_days: e.target.value })} />
             <span className="hint">Wie weit eine neue Verbindung zurückgeht. Später per „Alles neu holen“ änderbar.</span></label>
           <label>Zeitzone<input value={v.timezone} onChange={(e) => setV({ ...v, timezone: e.target.value })} placeholder="Europe/Berlin" /></label>

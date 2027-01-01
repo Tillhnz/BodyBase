@@ -7,7 +7,6 @@ from app.importers.apple import build_sleep_sessions, convert
 from app.importers.tabular import _match, _num
 from app.models import Activity
 from app.providers.base import iso_duration_s
-from app.providers.fitbit import vo2_range
 from app.providers.garmin import map_activity, map_sleep
 from app.sports import normalize
 from app.store import ActivityIn, Writer
@@ -44,7 +43,6 @@ def test_parse_iso_variants():
 
 def test_helpers():
     assert iso_duration_s("PT1H2M3S") == 3723
-    assert vo2_range("44-48") == 46
     assert round(convert("weight", 176.37, "lb"), 1) == 80.0
     assert convert("spo2", 0.97, "%") == 97
     assert round(convert("glucose", 5.5, "mmol/L")) == 99

@@ -182,37 +182,97 @@ def test_polar(db, user):
     assert s.asleep_min == 400
 
 
-def test_fitbit_series(db, user):
+def test_fitbit_google_health(db, user):
+    """Fitbit über die Google Health API (v4): Tagessummen, Tageswerte, Schlafphasen, Trainings, Puls über den Tag."""
+    T = TODAY.isoformat()
+    y, m, d = (int(x) for x in D1.split("-"))
+    seen = []
+
+    def gd():
+        return {"year": y, "month": m, "day": d}
+
     def handler(req: httpx.Request):
-        p = req.url.path
-        if "/activities/steps/" in p:
-            return json_response({"activities-steps": [{"dateTime": D1, "value": "10500"}]})
-        if "/activities/heart/" in p:
-            return json_response({"activities-heart": [{"dateTime": D1, "value": {"restingHeartRate": 57}}]})
-        if "/cardioscore/" in p:
-            return json_response({"cardioScore": [{"dateTime": D1, "value": {"vo2Max": "44-48"}}]})
-        if "/body/log/weight/" in p:
-            return json_response({"weight": [{"date": D1, "time": "07:10:00", "weight": 81.3, "bmi": 24.1, "fat": 18.2, "logId": 1}]})
-        if "/sleep/date/" in p:
-            return json_response({"sleep": [{"logId": 9, "startTime": f"{D1}T23:00:00.000", "endTime": f"{TODAY.isoformat()}T06:30:00.000",
-                                             "minutesAsleep": 420, "minutesAwake": 30, "efficiency": 93, "isMainSleep": True, "type": "stages",
-                                             "levels": {"summary": {"deep": {"minutes": 80}, "rem": {"minutes": 95}, "light": {"minutes": 245},
-                                                                    "wake": {"minutes": 30}}}}]})
-        if p.endswith("/activities/list.json"):
-            return json_response({"activities": [{"logId": 77, "activityName": "Walk", "startTime": f"{D1}T12:00:00.000+02:00",
-                                                  "duration": 1800000, "distance": 2.5, "distanceUnit": "Kilometer", "calories": 150}]})
-        return json_response({})
+        path, flt = req.url.path, req.url.params.get("filter", "")
+        seen.append((req.method, path, flt))
+        assert req.url.host == "health.googleapis.com" and req.headers["Authorization"] == "Bearer tok"
+        if path.endswith(":dailyRollUp"):
+            body = json.loads(req.content)
+            assert body["windowSizeDays"] == 1 and "date" in body["range"]["start"]
+            kind = path.split("/dataTypes/")[1].split("/")[0]
+            val = {"steps": {"steps": {"countSum": "10500"}}, "distance": {"distance": {"millimetersSum": "7400000"}},
+                   "active-minutes": {"activeMinutes": {"activeMinutesRollupByActivityLevel": [
+                       {"activityLevel": "LIGHT", "activeMinutesSum": "120"}, {"activityLevel": "MODERATE", "activeMinutesSum": "25"},
+                       {"activityLevel": "VIGOROUS", "activeMinutesSum": "15"}]}}}.get(kind)
+            if kind == "floors":
+                return json_response({"error": {"code": 400}}, 400)
+            return json_response({"rollupDataPoints": [{"civilStartTime": {"date": gd()}, **val}] if val else []})
+        kind = path.split("/dataTypes/")[1].split("/")[0]
+        if kind == "daily-resting-heart-rate":
+            assert 'daily_resting_heart_rate.date >= "' in flt
+            return json_response({"dataPoints": [{"name": "users/1/dataTypes/daily-resting-heart-rate/dataPoints/a",
+                                                  "dailyRestingHeartRate": {"date": gd(), "beatsPerMinute": "57"}}]})
+        if kind == "daily-heart-rate-variability":
+            return json_response({"dataPoints": [{"dailyHeartRateVariability": {"date": gd(), "averageHeartRateVariabilityMilliseconds": 48.5}}]})
+        if kind == "daily-sleep-temperature-derivations":
+            return json_response({"dataPoints": [{"dailySleepTemperatureDerivations": {"date": gd(), "nightlyTemperatureCelsius": 34.1,
+                                                                                         "baselineTemperatureCelsius": 33.8}}]})
+        if kind == "daily-vo2-max":
+            return json_response({"dataPoints": [{"dailyVo2Max": {"date": gd(), "vo2Max": 47.2}}]})
+        if kind == "weight":
+            return json_response({"dataPoints": [{"weight": {"sampleTime": {"physicalTime": f"{D1}T06:10:00Z"}, "weightGrams": 81300}}]})
+        if kind == "sleep":
+            assert req.url.params.get("pageSize") == "25" and "sleep.interval.end_time" in flt
+            return json_response({"dataPoints": [{
+                "name": "users/1/dataTypes/sleep/dataPoints/s9",
+                "sleep": {"type": "STAGES", "interval": {"startTime": f"{D1}T22:00:00Z", "endTime": f"{T}T05:30:00Z"},
+                          "metadata": {"mainSleep": True, "nap": False, "processed": True},
+                          "stages": [{"type": "LIGHT", "startTime": f"{D1}T22:10:00Z", "endTime": f"{D1}T23:00:00Z"},
+                                     {"type": "DEEP", "startTime": f"{D1}T23:00:00Z", "endTime": f"{T}T00:20:00Z"}],
+                          "summary": {"minutesAsleep": "420", "minutesAwake": "30", "minutesInSleepPeriod": "450",
+                                      "stagesSummary": [{"type": "DEEP", "minutes": "80"}, {"type": "REM", "minutes": "95"},
+                                                        {"type": "LIGHT", "minutes": "245"}, {"type": "AWAKE", "minutes": "30"}]}}},
+                {"name": "users/1/dataTypes/sleep/dataPoints/hc1", "dataSource": {"platform": "HEALTH_CONNECT"},
+                 "sleep": {"interval": {"startTime": f"{D1}T21:00:00Z", "endTime": f"{T}T05:00:00Z"}, "summary": {"minutesAsleep": "400"}}}]})
+        if kind == "exercise":
+            assert "exercise.interval.civil_start_time" in flt
+            return json_response({"dataPoints": [{
+                "name": "users/1/dataTypes/exercise/dataPoints/777",
+                "exercise": {"exerciseType": "RUNNING", "displayName": "Lauf", "activeDuration": "1750s",
+                             "interval": {"startTime": f"{D1}T16:00:00Z", "endTime": f"{D1}T16:30:00Z"},
+                             "exerciseMetadata": {"hasGps": True},
+                             "metricsSummary": {"distanceMillimeters": 5200000, "caloriesKcal": 350, "averageHeartRateBeatsPerMinute": "151",
+                                                "elevationGainMillimeters": 42000}}}]})
+        if kind == "heart-rate":
+            assert "heart_rate.sample_time.physical_time" in flt and req.url.params.get("pageSize") == "10000"
+            if req.url.params.get("pageToken") == "p2":
+                return json_response({"dataPoints": [{"heartRate": {"sampleTime": {"physicalTime": f"{D1}T16:10:05Z"}, "beatsPerMinute": "152"}}]})
+            lo = flt.split('>= "')[1].split('"')[0]
+            hi = flt.split('< "')[1].split('"')[0]
+            if lo <= f"{D1}T16:10:00Z" < hi:  # nur das Tagesfenster mit dem Lauf liefert Werte, zwei Seiten
+                return json_response({"dataPoints": [{"heartRate": {"sampleTime": {"physicalTime": f"{D1}T16:10:00Z"}, "beatsPerMinute": "150"},
+                                                      "dataSource": {"platform": "FITBIT"}}], "nextPageToken": "p2"})
+        return json_response({"dataPoints": []})
     p = providers.get("fitbit")
     ctx = make_ctx(db, user, p, handler)
+    ctx.since = ctx.until - timedelta(days=3)
     p.sync(ctx)
     ctx.writer.flush()
     assert samples(db, user, "steps")[0].value == 10500
-    assert samples(db, user, "vo2max")[0].value == 46
+    assert samples(db, user, "distance")[0].value == 7.4
+    assert samples(db, user, "active_minutes")[0].value == 40
+    assert samples(db, user, "resting_hr")[0].value == 57
+    assert samples(db, user, "hrv")[0].value == 48.5
+    assert round(samples(db, user, "skin_temp_dev")[0].value, 2) == 0.3
+    assert samples(db, user, "vo2max")[0].value == 47.2
     assert samples(db, user, "weight")[0].value == 81.3
-    s = db.scalar(select(SleepSession).where(SleepSession.user_id == user.id))
-    assert s.deep_min == 80 and s.asleep_min == 420
+    sl = db.scalars(select(SleepSession).where(SleepSession.user_id == user.id)).all()
+    assert len(sl) == 1 and sl[0].deep_min == 80 and sl[0].asleep_min == 420 and sl[0].efficiency == 93 and len(sl[0].stages) == 2
     a = db.scalar(select(Activity).where(Activity.user_id == user.id))
-    assert a.sport == "walk" and a.distance_m == 2500 and a.duration_s == 1800
+    assert a.sport == "run" and a.distance_m == 5200 and a.moving_s == 1750 and a.avg_hr == 151 and a.details["gps"] is True
+    from app.models import HeartRateRaw
+    hr = db.scalars(select(HeartRateRaw.bpm).where(HeartRateRaw.user_id == user.id)).all()
+    assert sorted(hr) == [150, 152]
+    assert any(":dailyRollUp" in x[1] for x in seen)
 
 
 def test_hevy_volume(db, user):
@@ -304,3 +364,32 @@ def test_every_provider_describes_itself():
         json.dumps(d)
         if p.kind == "oauth":
             assert p.oauth is not None and p.app_fields and p.app_setup, p.key
+
+
+def test_fitbit_google_health_track_and_oauth(db, user):
+    from app.providers.base import authorize_url
+    p = providers.get("fitbit")
+    url = authorize_url(p, {"client_id": "cid"}, "https://bb.example/cb", "st", "ch")
+    assert url.startswith("https://accounts.google.com/o/oauth2/v2/auth?") and "access_type=offline" in url
+    assert "googlehealth.sleep.readonly" in url and "googlehealth.location.readonly" in url and "code_challenge=ch" in url
+    tcx = (b'<?xml version="1.0"?><TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">'
+           b'<Activities><Activity Sport="Running"><Id>2026-12-30T16:00:00Z</Id><Lap StartTime="2026-12-30T16:00:00Z"><Track>'
+           + b"".join(f'<Trackpoint><Time>2026-12-30T16:{i:02d}:00Z</Time><Position><LatitudeDegrees>{52.5 + i * 0.001}</LatitudeDegrees>'
+                      f'<LongitudeDegrees>13.4</LongitudeDegrees></Position><HeartRateBpm><Value>{140 + i}</Value></HeartRateBpm></Trackpoint>'.encode()
+                      for i in range(20)) + b'</Track></Lap></Activity></Activities></TrainingCenterDatabase>')
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append(str(req.url))
+        if req.url.path.endswith(":exportExerciseTcx") and req.url.params.get("alt") == "media":
+            return httpx.Response(200, content=tcx, headers={"Content-Type": "application/vnd.garmin.tcx+xml"})
+        return json_response({}, 404)
+    ctx = make_ctx(db, user, p, handler)
+
+    class Row:
+        source_id = "777"
+        details = {"gps": True, "gh_name": "users/1/dataTypes/exercise/dataPoints/777"}
+    res = p.track(ctx, Row())
+    assert res and res[0] and "users/1/dataTypes/exercise/dataPoints/777:exportExerciseTcx" in calls[0]
+    Row.details = {"gps": False}
+    assert p.track(ctx, Row()) is None
