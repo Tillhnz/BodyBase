@@ -99,6 +99,7 @@ class Fitbit(Provider):
             "einmal neu verbunden werden (neue Zugangsdaten aus der Google Cloud Console). Der Puls über den Tag wird beim "
             "ersten Abgleich für die letzten 14 Tage geholt, danach laufend.")
     has_tracks = True
+    track_budget = 60  # TCX-Exporte je Abgleich: ältere Strecken kommen so in wenigen Durchläufen nach
     hr_history_days = 14
 
     # ---------- Zugang ----------

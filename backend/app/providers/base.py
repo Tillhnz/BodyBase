@@ -152,7 +152,7 @@ class SyncContext:
         self.writer = Writer(db, user.id, provider.key) if user is not None else None
         self.backfill_days = backfill_days
         self.notes: list[str] = []
-        self.track_budget = 15  # Detailabrufe für GPS-Strecken je Abgleich (siehe tracks.py)
+        self.track_budget = getattr(provider, "track_budget", 15)  # Detailabrufe für GPS-Strecken je Abgleich (siehe tracks.py)
         self.track_pending = 0
         self._dirty_auth = False
         last = self.cursor.get("last_success")
