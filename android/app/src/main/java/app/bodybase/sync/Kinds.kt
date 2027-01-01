@@ -192,19 +192,51 @@ suspend inline fun <reified T : Record> HealthConnectClient.hourlyMax(
 
 private fun round2(v: Double) = Math.round(v * 100.0) / 100.0
 
-/** GPS-Strecke eines Trainings (eigene Freigabe „Trainingsrouten“), auf höchstens 800 Punkte ausgedünnt. */
-suspend fun route(c: HealthConnectClient, r: ExerciseSessionRecord): JSONArray? = runCatching {
-    val full = c.readRecord(ExerciseSessionRecord::class, r.metadata.id).record
-    val res = full.exerciseRouteResult as? ExerciseRouteResult.Data ?: return null
-    val pts = res.exerciseRoute.route
+/** Ergebnis beim Lesen einer GPS-Strecke aus Health Connect. */
+sealed class RouteRes {
+    class Data(val points: JSONArray) : RouteRes()
+    /** Strecke von einer anderen App: im Hintergrund nie lesbar, im Vordergrund nur mit „Immer erlauben“ oder Einzelfreigabe. */
+    object Consent : RouteRes()
+    /** Die aufzeichnende App hat keine Strecke an Health Connect gegeben. */
+    object None : RouteRes()
+}
+
+fun routePoints(route: androidx.health.connect.client.records.ExerciseRoute): JSONArray? {
+    val pts = route.route
     if (pts.size < 2) return null
     val step = maxOf(1, pts.size / 800)
     val out = JSONArray()
     pts.forEachIndexed { i, p ->
         if (i % step == 0 || i == pts.lastIndex) out.put(JSONArray().put(p.latitude).put(p.longitude))
     }
-    out
-}.getOrNull()
+    return out
+}
+
+/** GPS-Strecke eines Trainings (eigene Freigabe „Trainingsrouten“), auf höchstens 800 Punkte ausgedünnt. */
+suspend fun routeOf(c: HealthConnectClient, id: String): RouteRes = runCatching {
+    when (val res = c.readRecord(ExerciseSessionRecord::class, id).record.exerciseRouteResult) {
+        is ExerciseRouteResult.Data -> routePoints(res.exerciseRoute)?.let { RouteRes.Data(it) } ?: RouteRes.None
+        is ExerciseRouteResult.ConsentRequired -> RouteRes.Consent
+        else -> RouteRes.None
+    }
+}.getOrDefault(RouteRes.None)
+
+suspend fun route(c: HealthConnectClient, r: ExerciseSessionRecord): JSONArray? = (routeOf(c, r.metadata.id) as? RouteRes.Data)?.points
+
+/** Ein Training im Format für den Server (Strecke optional übergeben oder selbst lesen). */
+suspend fun exerciseItem(c: HealthConnectClient, r: ExerciseSessionRecord, points: JSONArray? = null, readRoute: Boolean = true): JSONObject {
+    val j = span(r.startTime, r.endTime)
+        .put("type", EXERCISES[r.exerciseType] ?: "workout")
+        .put("duration_seconds", Duration.between(r.startTime, r.endTime).seconds)
+    r.title?.takeIf { it.isNotBlank() }?.let { j.put("title", it) }
+    j.maybe("distance_meters", c.agg(DistanceRecord.DISTANCE_TOTAL, r.startTime, r.endTime)?.inMeters?.takeIf { it > 0 })
+    j.maybe("calories", (c.agg(TotalCaloriesBurnedRecord.ENERGY_TOTAL, r.startTime, r.endTime)
+        ?: c.agg(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL, r.startTime, r.endTime))?.inKilocalories?.takeIf { it > 0 })
+    j.maybe("avg_heart_rate", c.agg(HeartRateRecord.BPM_AVG, r.startTime, r.endTime)?.toDouble())
+    j.maybe("max_heart_rate", c.agg(HeartRateRecord.BPM_MAX, r.startTime, r.endTime)?.toDouble())
+    (points ?: if (readRoute) route(c, r) else null)?.let { j.put("route", it) }
+    return j
+}
 
 object Kinds {
     private val H6: Duration = Duration.ofHours(6)
@@ -224,19 +256,7 @@ object Kinds {
             c.hourlyMax<TotalCaloriesBurnedRecord>(a, b) { Triple(it.startTime, it.endTime, it.energy.inKilocalories) }.map { (h, v) -> span(h, h.plus(Duration.ofHours(1))).put("calories", round1(v)) }
         },
         Kind("exercise", "Trainings", Group.ACTIVITY, ExerciseSessionRecord::class, D2) { c, a, b ->
-            c.all<ExerciseSessionRecord>(a, b).map { r ->
-                val j = span(r.startTime, r.endTime)
-                    .put("type", EXERCISES[r.exerciseType] ?: "workout")
-                    .put("duration_seconds", Duration.between(r.startTime, r.endTime).seconds)
-                r.title?.takeIf { it.isNotBlank() }?.let { j.put("title", it) }
-                j.maybe("distance_meters", c.agg(DistanceRecord.DISTANCE_TOTAL, r.startTime, r.endTime)?.inMeters?.takeIf { it > 0 })
-                j.maybe("calories", (c.agg(TotalCaloriesBurnedRecord.ENERGY_TOTAL, r.startTime, r.endTime)
-                    ?: c.agg(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL, r.startTime, r.endTime))?.inKilocalories?.takeIf { it > 0 })
-                j.maybe("avg_heart_rate", c.agg(HeartRateRecord.BPM_AVG, r.startTime, r.endTime)?.toDouble())
-                j.maybe("max_heart_rate", c.agg(HeartRateRecord.BPM_MAX, r.startTime, r.endTime)?.toDouble())
-                route(c, r)?.let { j.put("route", it) }
-                j
-            }
+            c.all<ExerciseSessionRecord>(a, b).map { r -> exerciseItem(c, r) }
         },
         // Puls: Einzelwerte zu Minutenmitteln zusammengefasst (spart Datenvolumen, BodyBase speichert ohnehin je Minute)
         Kind("heart_rate", "Puls", Group.HEART, HeartRateRecord::class, H6) { c, a, b ->

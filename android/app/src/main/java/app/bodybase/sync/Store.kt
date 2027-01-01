@@ -107,4 +107,19 @@ class Prefs(ctx: Context) {
     var total: Long
         get() = sp.getLong("total", 0L)
         set(v) = sp.edit().putLong("total", v).apply()
+
+    /** Trainings, deren Strecke schon geschickt wurde oder die keine haben (Health-Connect-IDs, höchstens 600). */
+    var routesDone: Set<String>
+        get() = sp.getString("routes_done", "")!!.split(",").filter { it.isNotBlank() }.toSet()
+        set(v) = sp.edit().putString("routes_done", v.toList().takeLast(600).joinToString(",")).apply()
+
+    /** Trainings mit Strecke einer anderen App, für die Health Connect noch eine Freigabe will. */
+    var routesPending: List<String>
+        get() = sp.getString("routes_pending", "")!!.split(",").filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("routes_pending", v.joinToString(",")).apply()
+
+    /** Trainings der letzten 30 Tage, für die die aufzeichnende App keine Strecke an Health Connect gegeben hat. */
+    var routesMissing: Int
+        get() = sp.getInt("routes_missing", 0)
+        set(v) = sp.edit().putInt("routes_missing", v).apply()
 }

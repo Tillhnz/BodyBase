@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
+import androidx.health.connect.client.contracts.ExerciseRouteRequestContract
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -105,6 +106,8 @@ class Model(private val ctx: Context) {
     var lastError by mutableStateOf<String?>(null)
     var total by mutableLongStateOf(0L)
     var screen by mutableStateOf(false)
+    var routesPending by mutableStateOf<List<String>>(emptyList())
+    var routesMissing by mutableIntStateOf(0)
 
     val configured get() = prefs.url.isNotBlank() && prefs.key.isNotBlank()
     val grantedKinds get() = Kinds.ALL.filter { it.permission in granted }
@@ -134,6 +137,8 @@ class Model(private val ctx: Context) {
         lastCounts = prefs.lastCounts
         lastError = prefs.lastError
         total = prefs.total
+        routesPending = prefs.routesPending
+        routesMissing = prefs.routesMissing
     }
 
     fun permissions(): Set<String> = buildSet {
@@ -187,7 +192,23 @@ fun MainScreen(setup: MutableState<Pair<String, String>?>) {
     var showKey by remember { mutableStateOf(false) }
     var confirmBackfill by remember { mutableStateOf(false) }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { m.refresh() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch {
+            m.refresh()
+            // Beim Öffnen gleich abgleichen: nur im Vordergrund gibt Health Connect GPS-Strecken anderer Apps heraus
+            if (m.configured && m.grantedKinds.isNotEmpty() && System.currentTimeMillis() - m.lastRun > 10 * 60_000L) Sync.startNow(ctx)
+        }
+    }
+    // Einzelfreigabe einer GPS-Strecke (Health Connect fragt je Training, wenn „Immer erlauben“ nicht gesetzt ist)
+    var routeAsking by remember { mutableStateOf<String?>(null) }
+    val routeLauncher = rememberLauncherForActivityResult(ExerciseRouteRequestContract()) { route ->
+        val id = routeAsking ?: return@rememberLauncherForActivityResult
+        routeAsking = null
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { sendRoute(ctx, id, route) } }
+            m.reload()
+        }
+    }
     LaunchedEffect(version) { m.reload() }
     val permissionLauncher = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) {
         scope.launch {
@@ -340,10 +361,28 @@ fun MainScreen(setup: MutableState<Pair<String, String>?>) {
                             Chip("Bildschirmzeit ${fmt(n.toLong())} h", Group.VITALS.color, true)
                             return@forEach
                         }
+                        if (key == "routes") {
+                            Chip("GPS-Strecken ${fmt(n.toLong())}", Group.ACTIVITY.color, true)
+                            return@forEach
+                        }
                         val k = Kinds.byKey(key) ?: return@forEach
                         Chip("${k.label} ${fmt(n.toLong())}", k.group.color, true)
                     }
                 }
+            }
+            if (m.routesPending.isNotEmpty()) {
+                StatusLine(false, "${m.routesPending.size} GPS-Strecke(n) brauchen deine Freigabe. Dauerhaft: Health Connect → App-Berechtigungen → BodyBase Sync → Trainingsrouten → „Immer erlauben“.")
+                GhostButton("Strecke freigeben", enabled = !running && routeAsking == null) {
+                    val id = m.routesPending.first()
+                    routeAsking = id
+                    routeLauncher.launch(id)
+                }
+            }
+            if (m.routesMissing > 0) {
+                Text(
+                    "${m.routesMissing} Training(s) der letzten 30 Tage ohne GPS-Strecke in Health Connect – die aufzeichnende App gibt sie nicht weiter.",
+                    fontSize = 12.sp, color = C.Mute,
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GhostButton("Verlauf erneut senden", enabled = !running && m.configured) { confirmBackfill = true }

@@ -2,6 +2,7 @@ package app.bodybase.sync
 
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -198,6 +199,18 @@ object Sync {
                 }
                 counts[kind.key] = sent
             }
+            // GPS-Strecken anderer Apps (Google Fit, Google Health …) gibt Health Connect nur her, solange BodyBase Sync
+            // im Vordergrund läuft: beim Öffnen der App die Trainings der letzten 30 Tage nachholen
+            if (!background && granted.contains(Kinds.ALL.first { it.key == "exercise" }.permission)) {
+                try {
+                    progress.value = "GPS-Strecken"
+                    counts["routes"] = catchUpRoutes(client, api, prefs, now)
+                } catch (e: SyncError) {
+                    throw e
+                } catch (e: Exception) {
+                    problems += "GPS-Strecken: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
             // Bildschirmzeit (eigene Freigabe, nicht über Health Connect); Android hebt die Ereignisse nur einige Tage auf
             if (ScreenTime.granted(ctx)) {
                 try {
@@ -231,6 +244,40 @@ object Sync {
         }
         Unit
     }
+}
+
+/** Trainings der letzten 30 Tage: Strecken nachschicken, die im Hintergrund nicht lesbar waren. Gibt die Zahl der geschickten zurück. */
+suspend fun catchUpRoutes(client: HealthConnectClient, api: Api, prefs: Prefs, now: Instant): Int {
+    val done = prefs.routesDone.toMutableSet()
+    val pending = mutableListOf<String>()
+    var missing = 0
+    val items = mutableListOf<JSONObject>()
+    val sessions = client.all<ExerciseSessionRecord>(now.minus(Duration.ofDays(30)), now)
+    for (r in sessions) {
+        val id = r.metadata.id
+        if (id in done) continue
+        when (val res = routeOf(client, id)) {
+            is RouteRes.Data -> { items += exerciseItem(client, r, res.points); done += id }
+            RouteRes.Consent -> pending += id
+            RouteRes.None -> { missing++; if (Duration.between(r.endTime, now) > Duration.ofDays(2)) done += id }
+        }
+    }
+    for (part in items.chunked(50)) api.send("exercise", part)
+    prefs.routesDone = done
+    prefs.routesPending = pending
+    prefs.routesMissing = missing
+    return items.size
+}
+
+/** Eine einzelne, vom Nutzer freigegebene Strecke schicken (nach der Freigabe-Abfrage von Health Connect). */
+suspend fun sendRoute(ctx: Context, id: String, route: androidx.health.connect.client.records.ExerciseRoute?) {
+    val prefs = Prefs(ctx)
+    prefs.routesPending = prefs.routesPending - id
+    val points = route?.let { routePoints(it) } ?: return
+    val client = HealthConnectClient.getOrCreate(ctx)
+    val r = client.readRecord(ExerciseSessionRecord::class, id).record
+    Api(prefs.url, prefs.key).send("exercise", listOf(exerciseItem(client, r, points)))
+    prefs.routesDone = prefs.routesDone + id
 }
 
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
