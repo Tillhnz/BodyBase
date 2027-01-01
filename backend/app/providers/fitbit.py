@@ -19,8 +19,9 @@ API = "https://health.googleapis.com/v4/users/me"
 SCOPE = "https://www.googleapis.com/auth/googlehealth."
 SCOPES = [SCOPE + s for s in ("activity_and_fitness.readonly", "health_metrics_and_measurements.readonly", "sleep.readonly",
                               "location.readonly", "profile.readonly")]
-# Daten aus Health Connect / Apple Health, die Google mit ausliefert, kommen bei BodyBase schon über die Sync-App an
-FOREIGN = {"HEALTH_CONNECT", "HEALTH_KIT"}
+# Daten aus Health Connect, Apple Health und Google Fit, die Google mit ausliefert, kommen bei BodyBase schon über die
+# Sync-App (Health Connect) an – sonst stünden sie doppelt da
+FOREIGN = {"HEALTH_CONNECT", "HEALTH_KIT", "FIT"}
 STAGE = {"DEEP": "deep", "REM": "rem", "LIGHT": "light", "AWAKE": "awake", "ASLEEP": "light", "RESTLESS": "awake"}
 
 # Tageswerte: Datentyp, Feld, Messgröße, Umrechnung
@@ -129,14 +130,14 @@ class Fitbit(Provider):
                 return
 
     def _rollup(self, ctx, data_type: str, start: date, end: date):
-        """Tagessummen (end exklusiv). Nur Google-Quellen (Fitbit, Pixel Watch, von Hand), nicht Health Connect –
-        lehnt die API das für einen Typ ab, ohne Einschränkung."""
+        """Tagessummen (end exklusiv), nur vom Fitbit bzw. der Pixel Watch selbst (google-wearables) – „google-sources“
+        enthielte auch Health Connect. Lehnt die API das für einen Typ ab, ohne Einschränkung."""
         token = None
         family = True
         for _ in range(20):
             body = {"range": {"start": civil(start), "end": civil(end)}, "windowSizeDays": 1}
             if family:
-                body["dataSourceFamily"] = "users/me/dataSourceFamilies/google-sources"
+                body["dataSourceFamily"] = "users/me/dataSourceFamilies/google-wearables"
             if token:
                 body["pageToken"] = token
             try:
